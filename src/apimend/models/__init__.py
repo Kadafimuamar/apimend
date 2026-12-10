@@ -76,6 +76,13 @@ from apimend.models.verification import (
     CriticObjection,
     VerificationReport,
 )
+from apimend.models.write_plan import (
+    OutcomePatch,
+    PlannedDigest,
+    PlannedIssue,
+    PlannedPullRequest,
+    WritePlan,
+)
 
 __all__ = [
     "AUTH_SCHEME_MAX",
@@ -129,9 +136,13 @@ __all__ = [
     "MoveFieldSpec",
     "OperationRef",
     "Outcome",
+    "OutcomePatch",
     "PRMeta",
     "Patch",
     "PayloadShapeChangeSpec",
+    "PlannedDigest",
+    "PlannedIssue",
+    "PlannedPullRequest",
     "Provenance",
     "RemoveFieldSpec",
     "RenameFieldSpec",
@@ -157,4 +168,5 @@ __all__ = [
     "VerificationReport",
     "WebhookLocation",
     "WebhookRef",
+    "WritePlan",
 ]
