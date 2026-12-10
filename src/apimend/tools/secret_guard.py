@@ -35,8 +35,10 @@ Violation details name files, line numbers, rules and env-var *names*; never a v
 from __future__ import annotations
 
 import ast
+import posixpath
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -1058,6 +1060,31 @@ async def find_worktree_violations(root: Path, files: list[str]) -> list[SecretV
         try:
             after = path.read_bytes().decode("utf-8") if path.is_file() else None
         except (OSError, UnicodeDecodeError):
+            violations.append(
+                SecretViolation(
+                    file=file, rule="uninspectable_change", detail="cannot read the file as UTF-8"
+                )
+            )
+            continue
+        violations += find_python_violations(file, before, after)
+    return violations
+
+
+async def find_commit_violations(
+    git_root: Path, *, base: str, head: str, prefix: str, files: Sequence[str]
+) -> list[SecretViolation]:
+    """`find_python_violations` for every Python file in `files` (relative to `prefix`,
+    the repo directory inside `git_root`), comparing its version at commit `base` with
+    the one at commit `head`. A file that can't be read as UTF-8 fails closed."""
+    violations: list[SecretViolation] = []
+    for file in files:
+        if not file.endswith(".py"):
+            continue
+        path = posixpath.join(prefix, file)
+        try:
+            before = await sandbox.file_at(git_root, base, path)
+            after = await sandbox.file_at(git_root, head, path)
+        except UnicodeDecodeError:
             violations.append(
                 SecretViolation(
                     file=file, rule="uninspectable_change", detail="cannot read the file as UTF-8"
