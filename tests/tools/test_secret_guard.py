@@ -653,6 +653,46 @@ def test_find_commit_violations_compares_two_commits(tmp_path: Path) -> None:
     assert latin == ["bad.py:uninspectable_change"]
 
 
+def test_find_commit_violations_fails_closed_on_a_link_or_a_missing_object(
+    tmp_path: Path,
+) -> None:
+    from apimend.errors import SandboxError
+    from apimend.tools.sandbox import run_git
+    from apimend.tools.secret_guard import find_commit_violations
+
+    async def commit() -> str:
+        await run_git(["add", "-A"], cwd=tmp_path)
+        await run_git(
+            ["-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-q", "-m", "c"],
+            cwd=tmp_path,
+        )
+        return (await run_git(["rev-parse", "HEAD"], cwd=tmp_path)).strip()
+
+    async def scenario() -> tuple[list[SecretViolation], str, str]:
+        await run_git(["init", "-q"], cwd=tmp_path)
+        (tmp_path / "app.py").write_text('import os\nk = os.environ["TEST_KEY"]\n')
+        base = await commit()
+        (tmp_path / "app.py").unlink()
+        (tmp_path / "app.py").symlink_to("/elsewhere/keys.py")  # read from outside the repo
+        (tmp_path / "gone.py").write_text("unique = 'only in this commit'\n")
+        head = await commit()
+        found = await find_commit_violations(
+            tmp_path, base=base, head=head, prefix="", files=["app.py"]
+        )
+        blob = (await run_git(["rev-parse", f"{head}:gone.py"], cwd=tmp_path)).strip()
+        return found, head, blob
+
+    found, head, blob = asyncio.run(scenario())
+
+    assert [(v.file, v.rule) for v in found] == [("app.py", "uninspectable_change")]
+    assert "not a regular file" in found[0].detail
+    (tmp_path / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    with pytest.raises(SandboxError, match="object is missing"):
+        asyncio.run(
+            find_commit_violations(tmp_path, base=head, head=head, prefix="", files=["gone.py"])
+        )
+
+
 def test_secret_guard_blocks_an_auth_header_diff_that_swaps_the_secret() -> None:
     swapped = _diff(
         "acme_shop/acmepay.py",

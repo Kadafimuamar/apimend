@@ -5,6 +5,7 @@ import base64
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -619,6 +620,7 @@ def test_push_failure_message_never_contains_the_token(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         failed = any(a.startswith("--force-with-lease") for a in argv)
         return CommandResult(
@@ -677,6 +679,7 @@ def test_push_token_is_not_in_argv(local_repo: Path, monkeypatch: pytest.MonkeyP
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         seen.append((tuple(argv), dict(env or {})))
         return CommandResult(argv=tuple(argv), returncode=0, stdout="", stderr="")

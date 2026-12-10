@@ -23,6 +23,10 @@ class SandboxError(ToolError):
     """A sandboxed subprocess or git worktree operation failed or timed out."""
 
 
+class NotARegularFileError(SandboxError):
+    """A path names a symlink, a submodule or a directory where a file was expected."""
+
+
 class SecretGuardError(ToolError):
     """A diff was rejected because it touches a credential value, reference or secret config."""
 
