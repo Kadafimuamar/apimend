@@ -959,14 +959,29 @@ async def commit_branch(
     """
     await _check_branch(wt.root, branch)
     sha = await _commit_verified(wt, files=files, expected_diff=expected_diff, message=message)
+    await _create_ref(wt.root, branch, sha)
+    _log.info("sandbox.branch_committed", branch=branch, files=len(files))
+    return sha
+
+
+async def _create_ref(git_root: Path, branch: str, sha: str) -> None:
+    """Point new branch `branch` at `sha`, atomically: `update-ref` with an empty old
+    value refuses an existing ref."""
     try:
-        await run_git(["update-ref", f"refs/heads/{branch}", sha, ""], cwd=wt.root)
+        await run_git(["update-ref", f"refs/heads/{branch}", sha, ""], cwd=git_root)
     except SandboxError as exc:
         raise SandboxError(
             f"branch {branch} already exists; delete it or choose another name"
         ) from exc
-    _log.info("sandbox.branch_committed", branch=branch, files=len(files))
-    return sha
+
+
+async def create_branch(git_root: Path, branch: str, sha: str) -> None:
+    """Create local `branch` at commit `sha` (one `commit_from_diff` built), as
+    `commit_branch` does for a worktree commit: an invalid or existing name is refused,
+    and nothing else (worktree, index, HEAD) is touched."""
+    await _check_branch(git_root, branch)
+    await _create_ref(git_root, branch, _check_rev(sha))
+    _log.info("sandbox.branch_created", branch=branch)
 
 
 async def commit_detached(

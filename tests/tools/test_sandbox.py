@@ -25,6 +25,7 @@ from apimend.tools.sandbox import (
     commit_branch,
     commit_detached,
     commit_from_diff,
+    create_branch,
     create_worktree,
     diff,
     file_at,
@@ -253,6 +254,32 @@ def test_failed_commit_leaves_no_branch(git_repo: Path) -> None:
         asyncio.run(scenario())  # nothing changed: the commit itself fails
     listed = asyncio.run(run_git(["branch", "--list", "apimend/x"], cwd=git_repo))
     assert listed.strip() == ""
+
+
+def test_create_branch_points_a_new_branch_at_a_planned_commit(git_repo: Path) -> None:
+    base = asyncio.run(run_git(["rev-parse", "HEAD"], cwd=git_repo)).strip()
+    (git_repo / "sub" / "a.py").write_text("x = 2\n", encoding="utf-8")
+    patch = asyncio.run(diff(git_repo / "sub"))
+    asyncio.run(run_git(["checkout", "--", "."], cwd=git_repo))
+    sha = asyncio.run(
+        commit_from_diff(
+            git_repo, base=base, prefix="sub", diff=patch, files=["a.py"], message="fix: x"
+        )
+    )
+
+    asyncio.run(create_branch(git_repo, "apimend/x", sha))
+
+    assert asyncio.run(run_git(["rev-parse", "apimend/x"], cwd=git_repo)).strip() == sha
+    head = asyncio.run(run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=git_repo))
+    assert head.strip() == "main"
+    assert (git_repo / "sub" / "a.py").read_text() == "x = 1\n"
+    with pytest.raises(SandboxError, match="already exists"):
+        asyncio.run(create_branch(git_repo, "apimend/x", base))
+    assert asyncio.run(run_git(["rev-parse", "apimend/x"], cwd=git_repo)).strip() == sha
+    with pytest.raises(SandboxError, match="invalid branch name"):
+        asyncio.run(create_branch(git_repo, "bad..name", sha))
+    with pytest.raises(SandboxError, match="invalid revision"):
+        asyncio.run(create_branch(git_repo, "apimend/y", "--all"))
 
 
 def test_commit_skips_the_repos_hooks_and_signing(git_repo: Path) -> None:

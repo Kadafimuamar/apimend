@@ -6,6 +6,10 @@ write and refuses the whole plan on the first failure (`PlanRefused`, naming the
 It loads the manifest and the config itself, from the checkout at `base_sha` or the
 bundled registry, and never from the plan.
 
+`publish_plan` then builds each PR's commit from its planned diff and runs the secret
+guard on it (still before any write), and writes in the order a single run always did:
+outcome patches, the migration PR, the issues, the feature PR, the digest issue, memory.
+
 This module imports nothing from `orchestrator/github_run.py`: that one imports this.
 """
 
@@ -20,15 +24,46 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from apimend.agents.watcher import event_for
 from apimend.config import CONFIG_FILE, ApimendConfig, load_config
-from apimend.errors import ConfigError, ManifestError, PlanRefused, SandboxError
+from apimend.errors import (
+    ConfigError,
+    GitHubError,
+    ManifestError,
+    PlanRefused,
+    SandboxError,
+    ToolError,
+)
+from apimend.log import get_logger
+from apimend.memory.branch_store import BranchStore
+from apimend.memory.digest import choose_digest
+from apimend.memory.store import MemoryStore
+from apimend.memory.sync import with_digest_issue, with_item
+from apimend.models import Delivery, RepoMemory, RunState
 from apimend.models.delivery import Autonomy
+from apimend.models.memory import DigestIssue, DigestState, ItemRecord, TrackedItem
 from apimend.models.write_plan import PlannedPullRequest, WritePlan
 from apimend.orchestrator import policy
+from apimend.orchestrator.features import publish_digest
+from apimend.orchestrator.memory_run import (
+    apply_outcome_patches,
+    load_memory,
+    reapply,
+    save_memory,
+)
+from apimend.orchestrator.run_types import GitHubTarget, RunResult
 from apimend.registry.digest import change_digest
 from apimend.registry.loader import load_manifest, registry_ids
 from apimend.registry.schema import Manifest
-from apimend.tools import sandbox
-from apimend.tools.github import GitHubClient
+from apimend.tools import sandbox, secret_guard
+from apimend.tools.github import (
+    CreatedItem,
+    GitHubClient,
+    check_repo_name,
+    delete_branch,
+    parse_meta,
+    push_branch,
+)
+
+_log = get_logger("apimend.orchestrator.publish")
 
 # GitHub's compare status of the default branch's tip relative to `base_sha`: the tip
 # is `base_sha` or descends from it.
@@ -363,3 +398,258 @@ def _check_change_ids(plan: WritePlan, manifest: Manifest) -> None:
                 f"plan refused (change ids): the PR on {_shown(pr.branch)} has actions for "
                 "other changes than it delivers"
             )
+
+
+# --- the writes ------------------------------------------------------------------------
+
+
+async def publish_plan(
+    plan: WritePlan,
+    *,
+    target: GitHubTarget,
+    ctx: PublishContext,
+    memory_store: MemoryStore | None = None,
+) -> RunResult:
+    """Re-check `plan` (`check_plan`, then each PR's commit and secret guard), then
+    write it: outcome patches, the migration PR (push create-only, open; the branch is
+    taken back if the open fails, and the error stops publish), the issues, the feature
+    PR (a failure becomes a note and the digest lists every candidate), the digest
+    issue, and memory: loaded fresh, the opened items recorded, saved with
+    compare-and-swap. A plan with no memory write makes no GitHub request at all.
+
+    Raises `PlanRefused` before any write if a re-check fails. `memory_store` defaults
+    to the `apimend/state` branch of `target.repo`."""
+    check_repo_name(target.repo)
+    async with GitHubClient(
+        target.repo, target.token, api_url=target.api_url, transport=target.transport
+    ) as gh:
+        inputs = await check_plan(plan, ctx, gh)
+        _check_writes(plan, inputs)
+        checkout = ctx.checkout.resolve()
+        commits = [await _verified_commit(plan, pr, checkout, inputs) for pr in plan.pull_requests]
+        notes: list[str] = []
+        state = RunState(repo=inputs.repo_dir, run_id=plan.run_id)
+        if not plan.memory_write:  # nothing to write: `_check_writes` saw to that
+            state = state.model_copy(update={"notes": list(plan.notes)})
+            return RunResult(state=state, release_id=plan.release_id, notes=list(plan.notes))
+
+        store = memory_store or BranchStore(gh, run_id=plan.run_id)
+        tracked, digest_issues = await gh.tracked_and_digest()
+        loaded = await load_memory(store, tracked, notes)
+        digest_issue = choose_digest(digest_issues, loaded.memory)
+        memory, changed = await apply_outcome_patches(
+            gh,
+            with_digest_issue(loaded.memory, digest_issue),
+            plan.outcome_patches,
+            notes,
+            tracked=tracked,
+        )
+
+        opened: list[tuple[Delivery, CreatedItem]] = []
+        branch: str | None = None
+        feature_branch: str | None = None
+        feature_failed = False
+        autonomy = inputs.config.autonomy
+        for pr, sha in commits:
+            if pr.kind == "migration":
+                opened.append(await _open_pr(gh, target, checkout, pr, sha, inputs, autonomy))
+                branch = pr.branch
+        for issue in plan.issues:
+            delivery = Delivery(
+                kind="issue", title=issue.title, body=issue.body, change_ids=issue.change_ids
+            )
+            opened.append((delivery, await gh.open_issue(title=issue.title, body=issue.body)))
+        for pr, sha in commits:
+            if pr.kind != "features":
+                continue
+            try:
+                opened.append(await _open_pr(gh, target, checkout, pr, sha, inputs, autonomy))
+            except ToolError as exc:
+                # As a failed feature pass: the run keeps its migration PR, issues and
+                # memory, and the digest lists every candidate.
+                _log.warning("publish.feature_pr_failed", error=str(exc))
+                notes.append(f"feature pass failed ({exc}); features listed in the digest")
+                feature_failed = True
+            else:
+                feature_branch = pr.branch
+
+        for delivery, created in opened:
+            memory = with_item(memory, _record(delivery, created))
+            changed.add(created.number)
+        stored: DigestState | None = None
+        digest: DigestIssue | None = None
+        if plan.digest is not None and inputs.config.adoption != "off":
+            fallback = plan.digest.fallback_entries
+            entries = fallback if feature_failed and fallback is not None else plan.digest.entries
+            stored, digest = await publish_digest(
+                gh,
+                digest_issue,
+                memory,
+                entries,
+                release=plan.release_id,
+                released=set(plan.digest.released),
+                notes=notes,
+            )
+            if stored is not None:
+                memory = memory.model_copy(update={"digest": stored})
+        before = loaded.base.memory if loaded.base is not None else RepoMemory()
+        if memory != before or loaded.unreadable:
+            changes = reapply(memory, changed, digest=stored)
+            await save_memory(store, memory, loaded.base, changes, notes)
+
+    _log.info("publish.done", opened=len(opened))
+    all_notes = [*plan.notes, *(n for n in notes if n not in plan.notes)]
+    return RunResult(
+        state=state.model_copy(update={"notes": all_notes}),
+        release_id=plan.release_id,
+        opened=opened,
+        branch=branch,
+        notes=all_notes,
+        digest=digest,
+        feature_branch=feature_branch,
+    )
+
+
+def _check_writes(plan: WritePlan, inputs: PublishInputs) -> None:
+    """The plan was made under the config publish loaded, and writes only what that
+    config allows: nothing under `autonomy: report`, and nothing without the memory
+    save that records it. At most one PR of each kind, on its kind's branch; every
+    issue names a change, every digest entry is a change of the manifest, and every PR
+    and issue body carries the metadata memory records it by."""
+    config = inputs.config
+    if plan.autonomy != config.autonomy:
+        raise PlanRefused(
+            f"plan refused (autonomy): the plan was made for {_shown(plan.autonomy)}, "
+            f"the config says {config.autonomy!r}"
+        )
+    writes = bool(
+        plan.pull_requests or plan.issues or plan.outcome_patches or plan.digest is not None
+    )
+    if config.autonomy == "report" and (writes or plan.memory_write):
+        raise PlanRefused("plan refused (autonomy): `autonomy: report` writes nothing")
+    if writes and not plan.memory_write:
+        raise PlanRefused("plan refused (autonomy): a plan that writes must save memory")
+    if plan.pull_requests and config.autonomy not in ("draft_pr", "pr"):
+        raise PlanRefused(f"plan refused (autonomy): `autonomy: {config.autonomy}` opens no PR")
+    kinds = [pr.kind for pr in plan.pull_requests]
+    if len(set(kinds)) != len(kinds):
+        raise PlanRefused("plan refused (branch): two PRs of one kind")
+    release = inputs.manifest.release.id
+    for pr in plan.pull_requests:
+        # `check_plan` matched the branch: the rest is "", -r<N>, -features[-r<N>].
+        suffix = pr.branch.removeprefix(f"apimend/{release}")
+        if (pr.kind == "features") != suffix.startswith("-features"):
+            raise PlanRefused(f"plan refused (branch): a {pr.kind} PR on {_shown(pr.branch)}")
+    if any(not issue.change_ids for issue in plan.issues):
+        raise PlanRefused("plan refused (change ids): an issue has none")
+    if plan.digest is not None:
+        known = {change.id for change in inputs.manifest.changes}
+        listed = [
+            *plan.digest.released,
+            *(e.change_id for e in plan.digest.entries),
+            *(e.change_id for e in plan.digest.fallback_entries or []),
+        ]
+        if not set(listed) <= known:
+            raise PlanRefused("plan refused (change ids): the digest lists other changes")
+    for body in [*(pr.body for pr in plan.pull_requests), *(i.body for i in plan.issues)]:
+        if parse_meta(body) is None:
+            raise PlanRefused("plan refused (metadata): a PR or issue body has no apimend metadata")
+
+
+async def _verified_commit(
+    plan: WritePlan, pr: PlannedPullRequest, checkout: Path, inputs: PublishInputs
+) -> tuple[PlannedPullRequest, str]:
+    """Re-checks 4 and 5 for one PR: its diff, applied to `base_sha`, makes a commit
+    that changes exactly its files and no refused path, and that commit passes the
+    secret guard (old and new contents read from git) as does the diff's text."""
+    where = f"the PR on {_shown(pr.branch)}"
+    try:
+        sha = await sandbox.commit_from_diff(
+            checkout,
+            base=plan.base_sha,
+            prefix=inputs.prefix,
+            diff=pr.diff,
+            files=pr.files,
+            message=pr.commit_message,
+        )
+        violations = await secret_guard.find_commit_violations(
+            checkout, base=plan.base_sha, head=sha, prefix=inputs.prefix, files=pr.files
+        )
+    except SandboxError as exc:
+        raise PlanRefused(f"plan refused (diff): {where}: {exc}") from exc
+    violations += secret_guard.find_violations(pr.diff)
+    if violations:
+        first = violations[0]
+        raise PlanRefused(
+            f"plan refused (secret guard): {where} fails {len(violations)} check(s), "
+            f"first {first.rule} in {_shown(first.file)}"
+        )
+    return pr, sha
+
+
+async def _open_pr(
+    gh: GitHubClient,
+    target: GitHubTarget,
+    checkout: Path,
+    pr: PlannedPullRequest,
+    sha: str,
+    inputs: PublishInputs,
+    autonomy: Autonomy,
+) -> tuple[Delivery, CreatedItem]:
+    """Branch `pr.branch` at the verified commit `sha` (locally, then on GitHub,
+    create-only) and open the PR, a draft unless `planned_draft` allows otherwise. A PR
+    that fails to open takes its branch back, so it cannot block later runs."""
+    draft = planned_draft(pr, inputs.manifest, autonomy)
+    await sandbox.create_branch(checkout, pr.branch, sha)
+    await push_branch(
+        checkout,
+        repo=target.repo,
+        branch=pr.branch,
+        sha=sha,
+        token=target.token,
+        server_url=target.server_url,
+    )
+    try:
+        created = await gh.open_pull_request(
+            head=pr.branch,
+            base=await gh.default_branch(),
+            title=pr.title,
+            body=pr.body,
+            draft=draft,
+        )
+    except GitHubError as exc:
+        # Without its PR (and the metadata dedup reads) the branch would block every
+        # later run: take it back, then report the failure.
+        try:
+            await delete_branch(
+                repo=target.repo,
+                branch=pr.branch,
+                sha=sha,
+                token=target.token,
+                server_url=target.server_url,
+            )
+        except GitHubError as cleanup:
+            raise GitHubError(f"{exc} (and {cleanup})") from exc
+        raise
+    delivery = Delivery(
+        kind="pull_request", draft=draft, title=pr.title, body=pr.body, change_ids=pr.change_ids
+    )
+    return delivery, created
+
+
+def _record(delivery: Delivery, created: CreatedItem) -> ItemRecord:
+    """The memory record of an item this run opened, from the metadata in its body."""
+    meta = parse_meta(delivery.body)
+    if meta is None:  # `_check_writes` refused a body without one
+        raise ToolError(f"opened #{created.number} has no apimend metadata")
+    return ItemRecord.from_tracked(
+        TrackedItem(
+            number=created.number,
+            kind=delivery.kind,
+            state="open",
+            merged=False,
+            url=created.url,
+            meta=meta,
+            body=delivery.body,
+        )
+    )

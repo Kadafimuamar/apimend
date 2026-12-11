@@ -10,6 +10,8 @@ from functools import partial
 from pathlib import Path
 from typing import Literal, Protocol
 
+from pydantic import ValidationError
+
 from apimend.agents.liaison import Opportunity, StaticLiaison, render_digest
 from apimend.agents.watcher import StaticWatcher
 from apimend.errors import AgentError, BudgetExceededError, GitHubError, ToolError
@@ -34,6 +36,7 @@ from apimend.models.memory import (
     DigestIssue,
     DigestState,
 )
+from apimend.models.write_plan import PlannedPullRequest
 from apimend.orchestrator.memory_run import free_branch
 from apimend.orchestrator.pipeline import Pipeline
 from apimend.orchestrator.policy import route_feature
@@ -154,8 +157,13 @@ def to_digest(decisions: Sequence[Decision]) -> list[Decision]:
     return out
 
 
+# What a feature PR waits for when the migration PR is only planned: prepare has no URL.
+PLANNED_MIGRATION_PR = "the migration PR this run opens"
+
+
 def wait_reason(url: str) -> str:
-    """Why a feature PR is not tried yet: migration PR `url` is still open."""
+    """Why a feature PR is not tried yet: migration PR `url` (or `PLANNED_MIGRATION_PR`)
+    is still open."""
     return f"feature PR waits until {url} is merged or closed"
 
 
@@ -185,28 +193,96 @@ def candidates(decisions: Sequence[Decision], adoption: Adoption) -> list[Decisi
 
 
 class Publish(Protocol):
-    """The step that publishes a verified patch as a PR (`github_run._publish_pr`, bound
-    to the run's client and target): the same guard for both passes."""
+    """The step that turns a verified patch into a PR, the same guard for the migration
+    PR and the feature PR. In prepare it is a `PlanningPublisher`: it records the PR
+    (`planned`) for publish to open, and returns a placeholder item."""
+
+    @property
+    def planned(self) -> PlannedPullRequest | None: ...
 
     async def __call__(
         self,
-        wt: sandbox.Worktree,
         *,
         branch: str | None,
         pr: Delivery,
         patch: Patch | None,
         report: VerificationReport | None,
         message: Callable[[Patch], str],
+        decisions: Sequence[Decision],
     ) -> CreatedItem: ...
+
+
+class PlanningPublisher:
+    """Prepare's `Publish`: refuses a patch that is not verified (no branch or files, a
+    failed report, an applied change the PR does not list) with `ToolError`, as the old
+    publish step did, then records the PR it would open. Writes nothing. One PR each."""
+
+    def __init__(self, kind: Literal["migration", "features"]) -> None:
+        self._kind: Literal["migration", "features"] = kind
+        self._planned: PlannedPullRequest | None = None
+
+    @property
+    def planned(self) -> PlannedPullRequest | None:
+        return self._planned
+
+    async def __call__(
+        self,
+        *,
+        branch: str | None,
+        pr: Delivery,
+        patch: Patch | None,
+        report: VerificationReport | None,
+        message: Callable[[Patch], str],
+        decisions: Sequence[Decision],
+    ) -> CreatedItem:
+        outcomes = patch.outcomes if patch else []
+        applied = {o.change_id for o in outcomes if o.status == "applied"}
+        if (
+            branch is None
+            or patch is None
+            or not patch.files
+            or report is None
+            or not report.passed
+            or not applied <= set(pr.change_ids)
+        ):
+            raise ToolError("refusing to open a PR for a patch that is not verified")
+        if self._planned is not None:
+            raise ToolError(f"a {self._kind} PR is already planned")
+        routed = {d.change_id: d.action for d in decisions}
+        actions: dict[str, Literal["pr", "draft_pr"]] = {}
+        for change_id in pr.change_ids:
+            action = routed.get(change_id)
+            if action != "pr" and action != "draft_pr":
+                raise ToolError(f"refusing to open a PR for {change_id}: routed to {action}")
+            actions[change_id] = action
+        try:
+            self._planned = PlannedPullRequest(
+                kind=self._kind,
+                branch=branch,
+                title=pr.title,
+                body=pr.body,
+                draft=pr.draft,
+                commit_message=message(patch),
+                files=list(patch.files),
+                diff=patch.diff,
+                change_ids=list(pr.change_ids),
+                actions=actions,
+            )
+        except ValidationError as exc:
+            raise ToolError(
+                f"the {self._kind} PR exceeds the write plan's limits "
+                f"({exc.error_count()} problem(s))"
+            ) from exc
+        return CreatedItem(number=0, url="")
 
 
 @dataclass(frozen=True)
 class FeaturePassResult:
     """The feature pass's outcome. `in_pr` and `to_digest` hold one decision per
-    candidate: the changes of the opened PR, and the rest, listed in the digest."""
+    candidate: the changes of the planned PR, and the rest, listed in the digest."""
 
-    opened: tuple[Delivery, CreatedItem] | None = None
-    branch: str | None = None  # the pushed feature branch, when a PR was opened
+    planned: PlannedPullRequest | None = None  # the feature PR for publish to open
+    branch: str | None = None  # its branch, when a PR is planned
     in_pr: list[Decision] = field(default_factory=list[Decision])
     to_digest: list[Decision] = field(default_factory=list[Decision])
     notes: list[str] = field(default_factory=list[str])
@@ -234,18 +310,19 @@ async def run_feature_pass(
     start: RunState,
     autonomy: Autonomy,
     publish: Publish,
+    ref: str = "HEAD",
 ) -> FeaturePassResult:
     """The opt-in feature PR (`adoption: pr`, spec §7.1): fix, verify and route the
-    `chosen` candidates in a fresh worktree from HEAD (no migration edits in it), with
-    the run's stages and budget (decision 6), then publish a verified PR on
-    `apimend/<release>-features[-r<N>]`. The pass never opens an issue: every candidate
-    not in the opened PR (failed verification, nothing applied, an unverified LLM edit)
-    goes to the digest. `start` carries the run id and learned rules.
+    `chosen` candidates in a fresh worktree at `ref` (no migration edits in it), with
+    the run's stages and budget (decision 6), then hand a verified PR on
+    `apimend/<release>-features[-r<N>]` to `publish`. The pass never opens an issue:
+    every candidate not in the PR (failed verification, nothing applied, an unverified
+    LLM edit) goes to the digest. `start` carries the run id and learned rules.
 
     An apimend error in the pass becomes a note and sends every candidate to the
-    digest, so the migration PR already opened and the memory save are kept. An error
-    after the PR opened (the worktree cleanup) keeps the PR: it is on GitHub, so the run
-    must record it, or the next run would open another."""
+    digest, so the migration PR and the memory save are kept. An error after the PR was
+    handed over (the worktree cleanup) keeps the PR: the run must record it, or the next
+    run would open another."""
     ids = {d.change_id for d in chosen}
     manifest = _subset(features, [c for c in features.changes if c.id in ids])
     if manifest is None:
@@ -267,7 +344,7 @@ async def run_feature_pass(
             liaison=StaticLiaison(features=True),
             autonomy=autonomy,
         )
-        async with sandbox.worktree(repo) as wt:
+        async with sandbox.worktree(repo, ref) as wt:
             state = await pipeline.run(
                 start.model_copy(update={"workspace": wt.repo_dir, "branch": branch}),
                 stop_after=Stage.ROUTED,
@@ -276,24 +353,24 @@ async def run_feature_pass(
             pr = next((d for d in state.deliveries if d.kind == "pull_request"), None)
             created = (
                 await publish(
-                    wt,
                     branch=branch,
                     pr=pr,
                     patch=state.patch,
                     report=state.verification,
                     message=partial(feature_commit_message, manifest),
+                    decisions=state.decisions,
                 )
                 if pr is not None
                 else None
             )
     except (ToolError, AgentError, BudgetExceededError) as exc:
-        _log.warning("features.pass_failed", error=str(exc), opened=created is not None)
+        _log.warning("features.pass_failed", error=str(exc), planned=created is not None)
         if created is None or state is None:
             return FeaturePassResult(
                 to_digest=to_digest(chosen),
                 notes=[f"feature pass failed ({exc}); features listed in the digest"],
             )
-        notes.append(f"feature PR #{created.number} opened, then cleanup failed ({exc})")
+        notes.append(f"feature PR planned, then cleanup failed ({exc})")
     in_pr_ids = set(pr.change_ids) if pr is not None and created is not None else set[str]()
     routed = {d.change_id: d for d in state.decisions}
     in_pr: list[Decision] = []
@@ -306,9 +383,9 @@ async def run_feature_pass(
             rest.append(decision)  # why the pass did not adopt it, e.g. not verified
         else:
             rest.append(candidate)  # the pass found nothing to route: keep the candidate
-    _log.info("features.pass", opened=created is not None, digest=len(rest))
+    _log.info("features.pass", planned=created is not None, digest=len(rest))
     return FeaturePassResult(
-        opened=(pr, created) if pr is not None and created is not None else None,
+        planned=publish.planned if created is not None else None,
         branch=branch if created is not None else None,
         in_pr=in_pr,
         to_digest=to_digest(rest),
