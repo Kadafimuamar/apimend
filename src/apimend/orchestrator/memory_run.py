@@ -128,8 +128,21 @@ async def apply_outcome_patches(
     is skipped with a note. Returns the memory and the numbers written."""
     items = {t.number: t for t in tracked}
     changed: set[int] = set()
+    seen: set[int] = set()
     for patch in patches:
-        reason = _refusal(patch, items.get(patch.number))
+        if patch.number in seen:
+            reason: str | None = "a patch for this number was already applied or refused"
+        else:
+            reason = _refusal(patch, items.get(patch.number))
+            if (
+                reason is None
+                and patch.outcome is not None
+                and str(patch.number) not in memory.items
+            ):
+                reason = "not in memory"
+            if reason is None:
+                reason = await _unproven_learning(gh, patch)
+        seen.add(patch.number)
         if reason is not None:
             _log.warning("memory.outcome_patch_refused", number=patch.number)
             notes.append(f"memory: outcome patch for #{patch.number} refused: {reason}")
@@ -169,6 +182,48 @@ def _refusal(patch: OutcomePatch, item: TrackedItem | None) -> str | None:
     return None
 
 
+async def _writer_comments(gh: GitHubClient, number: int) -> tuple[list[ReviewComment], set[str]]:
+    """The PR's comments by authors with write access, and the authors whose access
+    could not be checked."""
+    comments: list[ReviewComment] = []
+    unknown: set[str] = set()
+    for comment in await gh.list_pr_comments(number):
+        access = await gh.write_access(comment.author)
+        if access is None:
+            unknown.add(comment.author)
+        elif access:
+            comments.append(comment)
+        else:
+            _log.info(
+                "memory.comment_ignored",
+                pr=number,
+                comment=comment.id,
+                reason="no write access",
+            )
+    return comments, unknown
+
+
+async def _unproven_learning(gh: GitHubClient, patch: OutcomePatch) -> str | None:
+    """Learned text must come from a write-access commenter's feedback, re-derived from
+    GitHub here: the plan is untrusted. An outcome without text proves nothing and
+    needs nothing."""
+    outcome = patch.outcome
+    if outcome is None:
+        return None
+    if not outcome.learned:
+        if outcome.reason is not None or outcome.rules:
+            return "an unlearned outcome carries learned text"
+        return None
+    if outcome.reason is None and not outcome.rules:
+        return None
+    comments, unknown = await _writer_comments(gh, patch.number)
+    if unknown:
+        return "commenter permissions could not be checked"
+    if not comments:
+        return "learned text without a comment by a user with write access"
+    return None
+
+
 async def _outcome(
     gh: GitHubClient, record: ItemRecord, learner: OutcomeLearner | None, notes: list[str]
 ) -> tuple[Outcome | None, OutcomeLearner | None]:
@@ -181,21 +236,7 @@ async def _outcome(
     unlearned = Outcome(status=status, learned=False)
     if learner is None:
         return unlearned, None
-    comments: list[ReviewComment] = []
-    unknown: set[str] = set()
-    for comment in await gh.list_pr_comments(record.number):
-        access = await gh.write_access(comment.author)
-        if access is None:
-            unknown.add(comment.author)
-        elif access:
-            comments.append(comment)
-        else:
-            _log.info(
-                "memory.comment_ignored",
-                pr=record.number,
-                comment=comment.id,
-                reason="no write access",
-            )
+    comments, unknown = await _writer_comments(gh, record.number)
     if unknown:
         _log.warning("memory.permission_unknown", pr=record.number, logins=len(unknown))
         notes.append(
