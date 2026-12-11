@@ -27,8 +27,11 @@ from apimend.memory.store import MemoryStore, Snapshot
 from apimend.memory.sync import apply_tracked, pending_outcomes, with_outcome
 from apimend.models import Outcome, RepoMemory, ReviewComment
 from apimend.models.memory import DigestState, ItemRecord, TrackedItem
+from apimend.models.write_plan import OutcomePatch
+from apimend.registry.validation import free_text_problem
 from apimend.tools import sandbox
 from apimend.tools.github import GitHubClient
+from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, clean_text
 
 _log = get_logger("apimend.orchestrator.memory_run")
 
@@ -78,23 +81,92 @@ async def record_outcomes(
     an item whose body could not be written keeps no outcome this run. Returns the
     memory and the numbers whose outcome this run recorded or removed. With `write` off,
     nothing is written and memory is returned as it is."""
-    changed: set[int] = set()
     if not write:
-        return memory, changed
+        return memory, set()
+    _, patches = await plan_outcomes(gh, memory, learner, notes, tracked=tracked)
+    return await apply_outcome_patches(gh, memory, patches, notes, tracked=tracked)
+
+
+async def plan_outcomes(
+    gh: GitHubClient,
+    memory: RepoMemory,
+    learner: OutcomeLearner | None,
+    notes: list[str],
+    *,
+    tracked: Sequence[TrackedItem],
+) -> tuple[RepoMemory, list[OutcomePatch]]:
+    """What `record_outcomes` would write, without writing: a patch stripping the outcome
+    of each reopened PR, then one per closed PR without an outcome (learned from its
+    comments), at most ten. Returns the memory with the planned outcomes recorded, and the
+    patches. Makes no write request."""
     items = {t.number: t for t in tracked}
-    reopened = [t for t in tracked if t.state == "open" and t.meta.outcome is not None]
-    for item in reopened:
-        if await _patch_meta(gh, item, None, notes):
-            changed.add(item.number)
+    patches = [
+        OutcomePatch(number=t.number, outcome=None)
+        for t in tracked
+        if t.state == "open" and t.meta.outcome is not None
+    ]
     # Only listed items have a body to write; the rest wait until GitHub lists them.
     for record in pending_outcomes(memory, among=items):
         outcome, learner = await _outcome(gh, record, learner, notes)
         if outcome is None:
             continue  # left pending: a later run records it
-        if await _patch_meta(gh, items[record.number], outcome, notes):
-            memory = with_outcome(memory, record.number, outcome)
-            changed.add(record.number)
+        patches.append(OutcomePatch(number=record.number, outcome=outcome))
+        memory = with_outcome(memory, record.number, outcome)
+    return memory, patches
+
+
+async def apply_outcome_patches(
+    gh: GitHubClient,
+    memory: RepoMemory,
+    patches: Sequence[OutcomePatch],
+    notes: list[str],
+    *,
+    tracked: Sequence[TrackedItem],
+) -> tuple[RepoMemory, set[int]]:
+    """Write planned patches. They come from an untrusted job, so each is re-checked
+    against `tracked` (GitHub's live state) and the text filters first; a refused patch
+    is skipped with a note. Returns the memory and the numbers written."""
+    items = {t.number: t for t in tracked}
+    changed: set[int] = set()
+    for patch in patches:
+        reason = _refusal(patch, items.get(patch.number))
+        if reason is not None:
+            _log.warning("memory.outcome_patch_refused", number=patch.number)
+            notes.append(f"memory: outcome patch for #{patch.number} refused: {reason}")
+            continue
+        if not await _patch_meta(gh, items[patch.number], patch.outcome, notes):
+            continue
+        if patch.outcome is not None:
+            memory = with_outcome(memory, patch.number, patch.outcome)
+        changed.add(patch.number)
     return memory, changed
+
+
+def _refusal(patch: OutcomePatch, item: TrackedItem | None) -> str | None:
+    if item is None:
+        return "not a tracked item"
+    outcome = patch.outcome
+    if outcome is None:
+        if item.state != "open" or item.meta.outcome is None:
+            return "only a reopened item with an outcome can lose it"
+        return None
+    if item.kind != "pull_request":
+        return "not a pull request"
+    if item.state != "closed":
+        return "the item is not closed"
+    if item.merged != (outcome.status == "merged"):
+        return "the outcome status does not match how GitHub closed it"
+    if item.meta.outcome is not None:
+        return "the item already has an outcome"
+    texts = [(outcome.reason, REASON_LIMIT, "reason")] if outcome.reason is not None else []
+    texts += [(rule, RULE_LIMIT, "rule") for rule in outcome.rules]
+    for text, limit, label in texts:
+        if clean_text(text, limit=limit) != text:
+            return f"{label} text failed the memory text filter"
+        problem = free_text_problem(text)
+        if problem is not None:
+            return f"{label} text {problem}"
+    return None
 
 
 async def _outcome(
