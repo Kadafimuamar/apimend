@@ -33,7 +33,8 @@ def test_action_is_composite_with_required_inputs() -> None:
 
     assert action["runs"]["using"] == "composite"
     inputs = action["inputs"]
-    assert inputs["manifest"]["required"] is True
+    assert inputs["manifest"]["required"] is False  # publish takes none
+    assert inputs["command"]["required"] is True
     for name in ("spec", "to-spec"):  # optional when the manifest pins its specs
         assert inputs[name]["required"] is False
         assert inputs[name]["default"] == ""
@@ -85,7 +86,8 @@ def test_model_keys_reach_apimend_only_through_a_file_it_deletes() -> None:
     assert "umask 077" in stash["run"]
     assert '"$RUNNER_TEMP/apimend-model-env"' in stash["run"]
     # Only the stash step sees the input; the process that starts the tests gets a path.
-    others = [s for s in steps if s is not stash]
+    refuse = steps[names.index("Refuse model keys in publish")]
+    others = [s for s in steps if s is not stash and s is not refuse]
     assert all("inputs.model-env" not in str(s) for s in others)
     assert main["env"]["APIMEND_MODEL_ENV_FILE"] == "${{ runner.temp }}/apimend-model-env"
     assert cleanup["if"] == "always()"
@@ -117,27 +119,55 @@ def test_example_workflow_is_least_privilege_with_concurrency() -> None:
 
     assert "schedule" in triggers
     assert "workflow_dispatch" in triggers
-    assert workflow["permissions"] == {
+    assert workflow["permissions"] == {}  # each job states its own
+    assert workflow["concurrency"] == {"group": "apimend", "cancel-in-progress": False}
+    assert set(workflow["jobs"]) == {"prepare", "publish"}
+    publish = workflow["jobs"]["publish"]
+    assert publish["needs"] == "prepare"
+    assert publish["permissions"] == {
         "contents": "write",
         "pull-requests": "write",
         "issues": "write",
     }
-    assert workflow["concurrency"] == {"group": "apimend", "cancel-in-progress": False}
-    steps = workflow["jobs"]["apimend"]["steps"]
+    steps = workflow["jobs"]["prepare"]["steps"]
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout"))
     assert checkout["with"]["persist-credentials"] is False
-    assert any(_APIMEND_USES.match(str(s.get("uses", ""))) for s in steps)
+    action = next(s for s in steps if _APIMEND_USES.match(str(s.get("uses", ""))))
+    assert action["with"]["command"] == "prepare"
+
+
+def test_example_workflow_prepare_job_has_read_only_permissions() -> None:
+    prepare = _yaml(WORKFLOW)["jobs"]["prepare"]
+
+    assert prepare["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+        "issues": "read",
+    }
+
+
+def test_example_workflow_publish_job_runs_no_repo_code() -> None:
+    steps = _yaml(WORKFLOW)["jobs"]["publish"]["steps"]
+
+    assert len(steps) == 1
+    assert _APIMEND_USES.match(str(steps[0]["uses"]))
+    assert steps[0]["with"]["command"] == "publish"
+    assert "run" not in steps[0]
+    assert "model-env" not in steps[0]["with"]
+    assert "manifest" not in steps[0]["with"]
 
 
 def _run_entrypoint(tmp_path: Path, **inputs: str) -> list[str]:
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     stub = bin_dir / "uv"
     stub.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
     stub.chmod(0o755)
     env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "GITHUB_ACTION_PATH": str(ROOT),
+        "RUNNER_TEMP": "/rt",
+        "INPUT_COMMAND": "prepare",
         "INPUT_MANIFEST": "m.yaml",
         "INPUT_SPEC": "old.json",
         "INPUT_TO_SPEC": "new.json",
@@ -161,10 +191,12 @@ def test_entrypoint_builds_the_expected_argv(tmp_path: Path) -> None:
         "--project",
         str(ROOT),
         "apimend",
-        "run",
+        "prepare",
         ".",
         "--manifest",
         "m.yaml",
+        "--plan-out",
+        "/rt/apimend-plan.json",
         "--spec",
         "old.json",
         "--to-spec",
@@ -175,7 +207,7 @@ def test_entrypoint_builds_the_expected_argv(tmp_path: Path) -> None:
 def test_action_omits_empty_spec_inputs(tmp_path: Path) -> None:
     argv = _run_entrypoint(tmp_path, INPUT_SPEC="", INPUT_TO_SPEC="")
 
-    assert argv[-4:] == ["run", ".", "--manifest", "m.yaml"]
+    assert argv[-2:] == ["--plan-out", "/rt/apimend-plan.json"]
     assert "--spec" not in argv
     assert "--to-spec" not in argv
 
@@ -197,10 +229,12 @@ def test_entrypoint_passes_optional_inputs_as_separate_arguments(tmp_path: Path)
     )
 
     assert argv[5:] == [
-        "run",
+        "prepare",
         "svc; rm -rf /",
         "--manifest",
         "m.yaml",
+        "--plan-out",
+        "/rt/apimend-plan.json",
         "--spec",
         "old.json",
         "--to-spec",
@@ -222,6 +256,8 @@ def test_entrypoint_rejects_invalid_pass_env_names(tmp_path: Path, names: str) -
     bin_dir.mkdir()
     env = {
         "GITHUB_ACTION_PATH": str(ROOT),
+        "RUNNER_TEMP": "/rt",
+        "INPUT_COMMAND": "prepare",
         "INPUT_MANIFEST": "m",
         "INPUT_SPEC": "s",
         "INPUT_TO_SPEC": "t",
@@ -244,7 +280,8 @@ def _uses(steps: list[dict[str, Any]]) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("workflow", "job"), [(WORKFLOW, "apimend"), (RESPOND_WORKFLOW, "respond")]
+    ("workflow", "job"),
+    [(WORKFLOW, "prepare"), (WORKFLOW, "publish"), (RESPOND_WORKFLOW, "respond")],
 )
 def test_third_party_actions_are_pinned_to_commit_shas(workflow: Path, job: str) -> None:
     action_steps = _yaml(ACTION)["runs"]["steps"]
@@ -278,8 +315,166 @@ def test_entrypoint_respond_builds_args(tmp_path: Path) -> None:
     ]
 
 
-def test_entrypoint_command_defaults_to_run(tmp_path: Path) -> None:
-    assert _run_entrypoint(tmp_path, INPUT_COMMAND="")[5] == "run"
+def test_action_refuses_the_run_command(tmp_path: Path) -> None:
+    env = {
+        "GITHUB_ACTION_PATH": str(ROOT),
+        "INPUT_COMMAND": "run",
+        "INPUT_MANIFEST": "m",
+        "INPUT_WORKING_DIRECTORY": ".",
+    }
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+
+    assert result.returncode == 2
+    assert (
+        "the Action now runs as two jobs (prepare, publish); see examples/workflows/apimend.yml"
+        in result.stderr
+    )
+
+
+@pytest.mark.parametrize("command", ["prepare", "respond"])
+def test_entrypoint_refuses_an_empty_manifest(tmp_path: Path, command: str) -> None:
+    env = {
+        "GITHUB_ACTION_PATH": str(ROOT),
+        "RUNNER_TEMP": "/rt",
+        "INPUT_COMMAND": command,
+        "INPUT_MANIFEST": "",
+        "INPUT_WORKING_DIRECTORY": ".",
+    }
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+
+    assert result.returncode == 2
+    assert "manifest input is required" in result.stderr
+
+
+def test_entrypoint_builds_prepare_argv(tmp_path: Path) -> None:
+    argv = _run_entrypoint(
+        tmp_path, INPUT_COMMAND="prepare", INPUT_CONFIG="cfg/.apimend.yml", INPUT_PASS_ENV="DB"
+    )
+
+    assert argv[5:] == [
+        "prepare",
+        ".",
+        "--manifest",
+        "m.yaml",
+        "--plan-out",
+        "/rt/apimend-plan.json",
+        "--spec",
+        "old.json",
+        "--to-spec",
+        "new.json",
+        "--config",
+        "cfg/.apimend.yml",
+        "--pass-env",
+        "DB",
+    ]
+
+
+def test_entrypoint_builds_publish_argv(tmp_path: Path) -> None:
+    base = _run_entrypoint(
+        tmp_path,
+        INPUT_COMMAND="publish",
+        APIMEND_PUBLISH_STEP="base",
+        INPUT_MANIFEST="",
+        INPUT_SPEC="",
+        INPUT_TO_SPEC="",
+        INPUT_WORKING_DIRECTORY="svc dir",
+    )
+    plan = "/rt/apimend-plan/apimend-plan.json"
+    assert base[5:] == ["publish", plan, "--working-directory", "svc dir", "--base-only"]
+
+    send = _run_entrypoint(
+        tmp_path,
+        INPUT_COMMAND="publish",
+        APIMEND_PUBLISH_STEP="send",
+        INPUT_CONFIG="cfg/.apimend.yml",
+        INPUT_WORKING_DIRECTORY="svc dir",
+    )
+    assert send[5:] == [
+        "publish",
+        plan,
+        "--working-directory",
+        "svc dir",
+        "--config",
+        "cfg/.apimend.yml",
+        "--checkout",
+        ".apimend-publish",
+    ]
+
+
+def test_publish_and_prepare_name_the_same_working_directory_and_config(tmp_path: Path) -> None:
+    inputs = {"INPUT_CONFIG": "svc/conf dir/a.yml", "INPUT_WORKING_DIRECTORY": "svc"}
+    prepare = _run_entrypoint(tmp_path, INPUT_COMMAND="prepare", **inputs)
+    publish = _run_entrypoint(
+        tmp_path, INPUT_COMMAND="publish", APIMEND_PUBLISH_STEP="send", **inputs
+    )
+
+    prepare_dir = prepare[prepare.index("prepare") + 1]
+    assert prepare_dir == publish[publish.index("--working-directory") + 1]
+    assert prepare[prepare.index("--config") + 1] == publish[publish.index("--config") + 1]
+
+
+def test_publish_refuses_to_run_outside_the_action_steps(tmp_path: Path) -> None:
+    env = {
+        "GITHUB_ACTION_PATH": str(ROOT),
+        "RUNNER_TEMP": "/rt",
+        "INPUT_COMMAND": "publish",
+        "INPUT_WORKING_DIRECTORY": ".",
+    }
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+
+    assert result.returncode == 2
+
+
+def test_prepare_uploads_the_plan_and_publish_downloads_it() -> None:
+    steps = _yaml(ACTION)["runs"]["steps"]
+    upload = next(s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact"))
+    download = next(
+        s for s in steps if str(s.get("uses", "")).startswith("actions/download-artifact")
+    )
+    name = "apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}"
+
+    assert upload["if"] == "inputs.command == 'prepare'"
+    assert upload["with"] == {
+        "name": name,
+        "path": "${{ runner.temp }}/apimend-plan.json",
+        "retention-days": 1,
+        "if-no-files-found": "error",
+    }
+    assert download["if"] == "inputs.command == 'publish'"
+    assert download["with"] == {"name": name, "path": "${{ runner.temp }}/apimend-plan"}
+
+
+def test_publish_checks_out_the_base_without_credentials() -> None:
+    steps = _yaml(ACTION)["runs"]["steps"]
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout"))
+
+    assert checkout["if"] == "inputs.command == 'publish'"
+    assert checkout["with"]["ref"] == "${{ steps.base.outputs.base }}"
+    assert checkout["with"]["path"] == ".apimend-publish"
+    assert checkout["with"]["persist-credentials"] is False
+    assert checkout["with"]["fetch-depth"] == 1
+
+
+def test_publish_refuses_model_keys() -> None:
+    steps = _yaml(ACTION)["runs"]["steps"]
+    refuse = next(s for s in steps if s.get("name") == "Refuse model keys in publish")
+    stash = next(s for s in steps if s.get("name") == "Hand the model keys to apimend")
+
+    assert refuse["if"] == "inputs.command == 'publish' && inputs.model-env != ''"
+    assert "publish takes no model keys" in refuse["run"]
+    assert "exit 2" in refuse["run"]
+    assert stash["if"] == "inputs.command != 'publish'"
+
+
+def test_action_pins_every_third_party_action_to_a_sha() -> None:
+    uses = _uses(_yaml(ACTION)["runs"]["steps"])
+    for path in (WORKFLOW, RESPOND_WORKFLOW):
+        for job in _yaml(path)["jobs"].values():
+            uses += _uses(job["steps"])
+
+    third_party = [u for u in uses if not u.startswith("manohosnyy/apimend@")]
+    assert third_party
+    assert [u for u in third_party if not _SHA_PIN.match(u)] == []
 
 
 def test_entrypoint_rejects_unknown_command(tmp_path: Path) -> None:
@@ -299,7 +494,7 @@ def test_action_has_command_input_passed_as_env() -> None:
     action = _yaml(ACTION)
     main = next(s for s in action["runs"]["steps"] if s.get("name") == "apimend run")
 
-    assert action["inputs"]["command"]["default"] == "run"
+    assert "default" not in action["inputs"]["command"]
     assert main["env"]["INPUT_COMMAND"] == "${{ inputs.command }}"
 
 
