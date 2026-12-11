@@ -47,6 +47,10 @@ class GitHubContentError(GitHubError):
     directory, no base64 content (e.g. a file over 1 MB) or malformed base64."""
 
 
+class PlanRefused(ToolError):
+    """Publish refused a write plan: a re-check failed. The message names the check."""
+
+
 class MemoryStoreError(ToolError):
     """Repo memory could not be loaded or saved.
 

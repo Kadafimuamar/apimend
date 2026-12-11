@@ -1,0 +1,413 @@
+"""Publish's re-checks of an untrusted write plan (spec: "Publish (job 2)")."""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+from github_fake import API_URL, FakeGitHub
+
+from apimend.config import ApimendConfig
+from apimend.errors import PlanRefused, ToolError
+from apimend.models.delivery import Autonomy
+from apimend.models.write_plan import PlannedIssue, PlannedPullRequest, WritePlan
+from apimend.orchestrator.publish import (
+    PublishContext,
+    PublishInputs,
+    check_plan,
+    manifest_digest,
+    planned_draft,
+)
+from apimend.registry.loader import load_manifest
+from apimend.registry.schema import Manifest
+from apimend.tools.github import GitHubClient
+
+ROOT = Path(__file__).resolve().parents[2]
+MANIFEST_FILE = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
+MANIFEST_ID = "acmepay/acmepay-2026-11-01"
+MANIFEST = load_manifest(MANIFEST_FILE)
+RELEASE = "acmepay-2026-11-01"
+CHANGE = "acmepay/2026-11-01/charges-source-renamed"
+WEBHOOK_CHANGE = "acmepay/2026-11-01/webhook-charge-source-renamed"
+BRANCH = f"apimend/{RELEASE}"
+BASE = "a" * 40
+REPO = "acme/shop"
+
+
+def _pr(**overrides: Any) -> PlannedPullRequest:
+    fields: dict[str, Any] = {
+        "kind": "migration",
+        "branch": BRANCH,
+        "title": "Migrate",
+        "body": "body",
+        "draft": False,
+        "commit_message": "fix: migrate",
+        "files": ["app.py"],
+        "diff": "",
+        "change_ids": [CHANGE],
+        "actions": {CHANGE: "pr"},
+    }
+    fields.update(overrides)
+    return PlannedPullRequest(**fields)
+
+
+def _plan(**overrides: Any) -> WritePlan:
+    fields: dict[str, Any] = {
+        "version": 1,
+        "repo": REPO,
+        "workflow_run_id": "7",
+        "workflow_run_attempt": "1",
+        "run_id": "run-1",
+        "release_id": RELEASE,
+        "base_sha": BASE,
+        "manifest_ref": MANIFEST_ID,
+        "manifest_digest": manifest_digest(MANIFEST),
+        "config_path": None,
+        "working_directory": ".",
+        "autonomy": "pr",
+        "pull_requests": [_pr()],
+        "issues": [],
+        "outcome_patches": [],
+        "digest": None,
+        "memory_write": False,
+        "notes": [],
+    }
+    fields.update(overrides)
+    return WritePlan(**fields)
+
+
+def _ctx(checkout: Path, *, strict: bool = True, **overrides: Any) -> PublishContext:
+    fields: dict[str, Any] = {
+        "repo": REPO,
+        "checkout": checkout,
+        "strict": strict,
+        "workflow_run_id": "7",
+        "workflow_run_attempt": "1",
+        "registry_dir": None,
+    }
+    fields.update(overrides)
+    return PublishContext(**fields)
+
+
+def _fake(status: str | None = "identical") -> FakeGitHub:
+    fake = FakeGitHub(repo=REPO)
+    if status is not None:
+        fake.set_compare(BASE, "main", status)
+    return fake
+
+
+def _check(plan: WritePlan, ctx: PublishContext, fake: FakeGitHub) -> PublishInputs:
+    async def go() -> PublishInputs:
+        async with GitHubClient(REPO, "t", api_url=API_URL, transport=fake.transport) as gh:
+            return await check_plan(plan, ctx, gh)
+
+    return asyncio.run(go())
+
+
+def _refused(plan: WritePlan, ctx: PublishContext, fake: FakeGitHub, check: str) -> str:
+    with pytest.raises(PlanRefused) as info:
+        _check(plan, ctx, fake)
+    message = str(info.value)
+    assert check in message
+    assert not fake.writes
+    return message
+
+
+def test_plan_refused_is_a_tool_error() -> None:
+    assert issubclass(PlanRefused, ToolError)
+
+
+# --- check 1: repo and workflow run ----------------------------------------------
+
+
+def test_check_plan_refuses_another_repo(tmp_path: Path) -> None:
+    fake = _fake()
+    _refused(_plan(repo="evil/shop"), _ctx(tmp_path), fake, "repo")
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("run_id", "attempt"),
+    [("8", "1"), ("7", "2"), (None, "1"), ("7", None)],
+)
+def test_check_plan_refuses_another_workflow_run(
+    tmp_path: Path, run_id: str | None, attempt: str | None
+) -> None:
+    fake = _fake()
+    plan = _plan(workflow_run_id=run_id, workflow_run_attempt=attempt)
+    _refused(plan, _ctx(tmp_path), fake, "workflow run")
+    assert fake.calls == []
+
+
+def test_check_plan_refuses_a_strict_context_without_a_workflow_run(tmp_path: Path) -> None:
+    plan = _plan(workflow_run_id=None, workflow_run_attempt=None)
+    ctx = _ctx(tmp_path, workflow_run_id=None, workflow_run_attempt=None)
+    _refused(plan, ctx, _fake(), "workflow run")
+
+
+# --- check 2: base_sha on the default branch (Review Focus 2) ----------------------
+
+
+@pytest.mark.parametrize("status", ["ahead", "identical"])
+def test_check_plan_accepts_a_base_behind_the_default_branch(tmp_path: Path, status: str) -> None:
+    fake = _fake(status)
+    inputs = _check(_plan(), _ctx(tmp_path), fake)
+    assert inputs.manifest == MANIFEST
+    assert [(c.method, c.path) for c in fake.calls] == [
+        ("GET", f"/repos/{REPO}"),
+        ("GET", f"/repos/{REPO}/compare/{BASE}...main"),
+    ]
+
+
+@pytest.mark.parametrize("status", ["diverged", "behind"])
+def test_check_plan_refuses_a_base_not_on_the_default_branch(tmp_path: Path, status: str) -> None:
+    message = _refused(_plan(), _ctx(tmp_path), _fake(status), "base commit")
+    assert status in message
+
+
+def test_check_plan_refuses_a_base_github_does_not_know(tmp_path: Path) -> None:
+    _refused(_plan(), _ctx(tmp_path), _fake(None), "base commit")
+
+
+# --- check 3: manifest and config ----------------------------------------------------
+
+
+def test_check_plan_refuses_a_manifest_digest_mismatch(tmp_path: Path) -> None:
+    plan = _plan(manifest_digest="sha256:" + "0" * 64)
+    _refused(plan, _ctx(tmp_path), _fake(), "manifest digest")
+
+
+def test_check_plan_refuses_a_release_other_than_the_manifests(tmp_path: Path) -> None:
+    _refused(_plan(release_id="acmepay-2027-03-01"), _ctx(tmp_path), _fake(), "manifest")
+
+
+def test_check_plan_loads_a_manifest_path_from_the_working_directory(tmp_path: Path) -> None:
+    (tmp_path / "svc" / "ops").mkdir(parents=True)
+    shutil.copy(MANIFEST_FILE, tmp_path / "svc" / "ops" / "m.yaml")
+    plan = _plan(manifest_ref="ops/m.yaml", working_directory="svc")
+    inputs = _check(plan, _ctx(tmp_path), _fake())
+    assert inputs.manifest == MANIFEST
+    assert inputs.repo_dir == (tmp_path / "svc").resolve()
+    assert inputs.prefix == "svc"
+
+
+@pytest.mark.parametrize("kind", ["parent", "absolute", "symlink"])
+def test_check_plan_refuses_a_manifest_path_outside_the_checkout(tmp_path: Path, kind: str) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    outside = tmp_path / "outside.yaml"
+    shutil.copy(MANIFEST_FILE, outside)
+    if kind == "parent":
+        ref = "../outside.yaml"
+    elif kind == "absolute":
+        ref = str(outside)
+    else:
+        (checkout / "m.yaml").symlink_to(outside)
+        ref = "m.yaml"
+    _refused(_plan(manifest_ref=ref), _ctx(checkout), _fake(), "manifest path")
+
+
+def test_check_plan_refuses_an_unknown_manifest_ref(tmp_path: Path) -> None:
+    _refused(_plan(manifest_ref="acmepay/nope"), _ctx(tmp_path), _fake(), "manifest")
+
+
+def test_check_plan_reads_registry_ids_from_the_registry_dir(tmp_path: Path) -> None:
+    registry = tmp_path / "registry"
+    (registry / "acmepay").mkdir(parents=True)
+    shutil.copy(MANIFEST_FILE, registry / "acmepay" / "acmepay-2026-11-01.yaml")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    inputs = _check(_plan(), _ctx(checkout, registry_dir=registry), _fake())
+    assert inputs.manifest == MANIFEST
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _refused(_plan(), _ctx(checkout, registry_dir=empty), _fake(), "manifest")
+
+
+def test_check_plan_compares_the_digest_of_an_in_process_manifest(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path, strict=False, manifest=MANIFEST, config=ApimendConfig(autonomy="pr"))
+    plan = _plan(manifest_ref="not/a-real-ref")
+    inputs = _check(plan, ctx, _fake(None))
+    assert inputs.manifest is MANIFEST
+    assert inputs.config.autonomy == "pr"
+    _refused(_plan(manifest_digest="sha256:x"), ctx, _fake(None), "manifest digest")
+
+
+def test_check_plan_loads_the_config_path_or_the_working_directorys_config(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "svc").mkdir()
+    (tmp_path / "svc" / ".apimend.yml").write_text("autonomy: report\n")
+    (tmp_path / "ci.yml").write_text("autonomy: pr\n")
+    found = _check(_plan(working_directory="svc"), _ctx(tmp_path), _fake())
+    assert found.config.autonomy == "report"
+    explicit = _check(_plan(working_directory="svc", config_path="ci.yml"), _ctx(tmp_path), _fake())
+    assert explicit.config.autonomy == "pr"
+    default = _check(_plan(), _ctx(tmp_path), _fake())
+    assert default.config == ApimendConfig()
+
+
+def test_check_plan_refuses_a_config_path_outside_the_checkout(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (tmp_path / "outside.yml").write_text("autonomy: pr\n")
+    (checkout / "ci.yml").symlink_to(tmp_path / "outside.yml")
+    _refused(_plan(config_path="ci.yml"), _ctx(checkout), _fake(), "config path")
+    (checkout / ".apimend.yml").symlink_to(tmp_path / "outside.yml")
+    _refused(_plan(), _ctx(checkout), _fake(), "config path")
+
+
+def test_check_plan_refuses_a_working_directory_outside_the_checkout(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    (checkout / "svc").symlink_to(tmp_path / "elsewhere")
+    _refused(_plan(working_directory="svc"), _ctx(checkout), _fake(), "working directory")
+    _refused(_plan(working_directory="missing"), _ctx(checkout), _fake(), "working directory")
+
+
+# --- check 4: branches ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "branch",
+    ["main", "apimend/other-release", f"apimend/{RELEASE}/x", f"refs/heads/apimend/{RELEASE}"],
+)
+def test_check_plan_refuses_a_branch_outside_the_pattern(tmp_path: Path, branch: str) -> None:
+    plan = _plan(pull_requests=[_pr(branch=branch)])
+    _refused(plan, _ctx(tmp_path), _fake(), "branch")
+
+
+@pytest.mark.parametrize("suffix", ["", "-features", "-r2", "-features-r12"])
+def test_check_plan_accepts_the_branch_pattern(tmp_path: Path, suffix: str) -> None:
+    plan = _plan(pull_requests=[_pr(branch=f"{BRANCH}{suffix}")])
+    _check(plan, _ctx(tmp_path), _fake())
+
+
+def test_check_plan_refuses_two_prs_on_one_branch(tmp_path: Path) -> None:
+    plan = _plan(pull_requests=[_pr(), _pr(kind="features")])
+    _refused(plan, _ctx(tmp_path), _fake(), "branch")
+
+
+# --- check 5: change ids -------------------------------------------------------------
+
+
+def test_check_plan_refuses_an_unknown_change_id(tmp_path: Path) -> None:
+    unknown = "acmepay/2026-11-01/not-in-the-manifest"
+    for plan in (
+        _plan(pull_requests=[_pr(change_ids=[CHANGE, unknown])]),
+        _plan(pull_requests=[_pr(actions={CHANGE: "pr", unknown: "pr"})]),
+        _plan(issues=[PlannedIssue(title="t", body="b", change_ids=[unknown])]),
+    ):
+        _refused(plan, _ctx(tmp_path), _fake(), "change id")
+
+
+def test_check_plan_refuses_more_issues_than_changes(tmp_path: Path) -> None:
+    issue = PlannedIssue(title="t", body="b", change_ids=[CHANGE])
+    plan = _plan(issues=[issue, issue, issue])
+    _refused(plan, _ctx(tmp_path), _fake(), "issues")
+
+
+# --- strict off ----------------------------------------------------------------------
+
+
+def test_check_plan_skips_run_and_ancestry_checks_when_not_strict(tmp_path: Path) -> None:
+    fake = _fake(None)  # a compare request would 404 and refuse
+    plan = _plan(workflow_run_id=None, workflow_run_attempt=None)
+    ctx = _ctx(tmp_path, strict=False, workflow_run_id="99", workflow_run_attempt="3")
+    inputs = _check(plan, ctx, fake)
+    assert inputs.manifest == MANIFEST
+    assert fake.calls == []
+    _refused(_plan(repo="evil/shop"), ctx, fake, "repo")
+
+
+# --- planned_draft -------------------------------------------------------------------
+
+
+def _with_change(**update: Any) -> Manifest:
+    change = MANIFEST.changes[0].model_copy(update=update)
+    return MANIFEST.model_copy(update={"changes": [change, *MANIFEST.changes[1:]]})
+
+
+@pytest.mark.parametrize("autonomy", ["report", "issue", "draft_pr"])
+def test_planned_draft_forced_by_autonomy(autonomy: Autonomy) -> None:
+    assert planned_draft(_pr(), MANIFEST, autonomy)
+
+
+def test_planned_draft_forced_by_a_generated_manifest() -> None:
+    release = MANIFEST.release.model_copy(update={"provenance": "generated"})
+    generated = MANIFEST.model_copy(update={"release": release})
+    assert planned_draft(_pr(), generated, "pr")
+
+
+def test_planned_draft_forced_by_an_assisted_change() -> None:
+    assert planned_draft(_pr(), _with_change(fixability="assisted"), "pr")
+    assert planned_draft(_pr(), _with_change(kind="auth-flow-changed"), "pr")
+    assert planned_draft(_pr(actions={CHANGE: "draft_pr"}), MANIFEST, "pr")
+
+
+def test_planned_draft_false_only_when_every_cap_allows_pr() -> None:
+    both = _pr(change_ids=[CHANGE, WEBHOOK_CHANGE], actions={CHANGE: "pr", WEBHOOK_CHANGE: "pr"})
+    assert not planned_draft(both, MANIFEST, "pr")
+    assert planned_draft(both.model_copy(update={"draft": True}), MANIFEST, "pr")
+    # A change prepare gave no action for is not trusted to be `pr`.
+    assert planned_draft(_pr(actions={}), MANIFEST, "pr")
+    report_only = _with_change(fixability="report_only")
+    assert planned_draft(both, report_only, "pr")
+
+
+def test_check_plan_refuses_a_path_that_cannot_be_resolved(tmp_path: Path) -> None:
+    (tmp_path / "loop.yaml").symlink_to(tmp_path / "loop.yaml")
+    for plan in (_plan(manifest_ref="m\x00.yaml"), _plan(manifest_ref="loop.yaml")):
+        _refused(plan, _ctx(tmp_path), _fake(), "manifest path")
+
+
+def test_refusal_messages_cut_a_long_plan_value(tmp_path: Path) -> None:
+    message = _refused(_plan(repo="x" * 5000), _ctx(tmp_path), _fake(), "repo")
+    assert len(message) < 300
+
+
+# --- defence in depth: paths refused even when the plan model is bypassed ---------------
+
+
+def _unchecked_plan(**overrides: Any) -> WritePlan:
+    """A plan built with `model_construct`: no validator ran on `overrides`."""
+    return WritePlan.model_construct(**{**_plan().model_dump(), **overrides})
+
+
+@pytest.mark.parametrize("value", ["/etc", "../x", "a/../../x", "C:\\x", "\\\\host\\share"])
+def test_check_plan_refuses_an_escaping_working_directory_without_the_model(
+    tmp_path: Path, value: str
+) -> None:
+    plan = _unchecked_plan(working_directory=value)
+    message = _refused(plan, _ctx(tmp_path), _fake(), "working directory")
+    assert "absolute path" in message or "leaves the checkout" in message
+
+
+@pytest.mark.parametrize("value", ["/etc/passwd", "../x.yml", "a/../../x.yml", "C:x.yml"])
+def test_check_plan_refuses_an_escaping_config_path_without_the_model(
+    tmp_path: Path, value: str
+) -> None:
+    plan = _unchecked_plan(config_path=value)
+    message = _refused(plan, _ctx(tmp_path), _fake(), "config path")
+    assert "absolute path" in message or "leaves the checkout" in message
+
+
+@pytest.mark.parametrize("value", ["/etc/x.yaml", "../../x.yaml", "a/../../../x.yaml"])
+def test_check_plan_refuses_an_escaping_manifest_ref(tmp_path: Path, value: str) -> None:
+    checkout = tmp_path / "checkout"
+    (checkout / "svc").mkdir(parents=True)
+    plan = _unchecked_plan(manifest_ref=value, working_directory="svc")
+    message = _refused(plan, _ctx(checkout), _fake(), "manifest path")
+    assert "absolute path" in message or "leaves the checkout" in message
+
+
+def test_check_plan_accepts_a_manifest_above_the_working_directory(tmp_path: Path) -> None:
+    (tmp_path / "svc").mkdir()
+    (tmp_path / "manifests").mkdir()
+    shutil.copy(MANIFEST_FILE, tmp_path / "manifests" / "m.yaml")
+    plan = _plan(manifest_ref="../manifests/m.yaml", working_directory="svc")
+    assert _check(plan, _ctx(tmp_path), _fake()).manifest == MANIFEST

@@ -103,34 +103,35 @@ class StaticWatcher:
         self._manifest = manifest
 
     async def watch(self, state: RunState) -> list[ChangeEvent]:
-        return [self._event(change) for change in self._manifest.changes]
+        return [event_for(self._manifest, change) for change in self._manifest.changes]
 
-    def _event(self, change: Change) -> ChangeEvent:
-        manifest = self._manifest
-        lifecycle = change.lifecycle
-        return ChangeEvent(
-            change_id=change.id,
-            provider=manifest.provider.id,
-            release=manifest.release.id,
-            from_version=manifest.release.from_version,
-            to_version=manifest.release.to_version,
-            kind=change.kind,
-            category=change.category,
-            severity=change.severity,
-            operation=change.target.ref,
-            location=change.target.location,
-            pointer=change.target.pointer,
-            sdk_symbols=list(change.target.sdk_symbols.get("python", [])),
-            fixability=change.fixability,
-            provenance=manifest.release.provenance,
-            summary=change.summary,
-            deprecated_at=lifecycle.deprecated_at if lifecycle else None,
-            sunset_at=lifecycle.sunset_at if lifecycle else None,
-            evidence=list(change.evidence),
-            transforms=[_spec(t) for t in change.migration.transforms],
-            guidance=change.migration.guidance,
-            content_digest=change_digest(change),
-        )
+
+def event_for(manifest: Manifest, change: Change) -> ChangeEvent:
+    """The pipeline's `ChangeEvent` for one change of `manifest`."""
+    lifecycle = change.lifecycle
+    return ChangeEvent(
+        change_id=change.id,
+        provider=manifest.provider.id,
+        release=manifest.release.id,
+        from_version=manifest.release.from_version,
+        to_version=manifest.release.to_version,
+        kind=change.kind,
+        category=change.category,
+        severity=change.severity,
+        operation=change.target.ref,
+        location=change.target.location,
+        pointer=change.target.pointer,
+        sdk_symbols=list(change.target.sdk_symbols.get("python", [])),
+        fixability=change.fixability,
+        provenance=manifest.release.provenance,
+        summary=change.summary,
+        deprecated_at=lifecycle.deprecated_at if lifecycle else None,
+        sunset_at=lifecycle.sunset_at if lifecycle else None,
+        evidence=list(change.evidence),
+        transforms=[_spec(t) for t in change.migration.transforms],
+        guidance=change.migration.guidance,
+        content_digest=change_digest(change),
+    )
 
 
 def _spec(transform: Transform) -> TransformSpec:

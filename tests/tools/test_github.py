@@ -159,6 +159,33 @@ def test_default_branch() -> None:
     assert asyncio.run(go()) == "main"
 
 
+def test_compare_status_is_a_get_and_none_for_an_unknown_commit() -> None:
+    fake = FakeGitHub()
+    fake.set_compare("a" * 40, "release/1.x", "diverged")
+
+    async def go(base: str) -> str | None:
+        async with _client(fake) as gh:
+            return await gh.compare_status(base, "release/1.x")
+
+    assert asyncio.run(go("a" * 40)) == "diverged"
+    assert asyncio.run(go("b" * 40)) is None
+    assert {c.method for c in fake.calls} == {"GET"}
+    assert fake.raw_paths[0] == f"/repos/{fake.repo}/compare/{'a' * 40}...release/1.x"
+
+
+def test_compare_status_refuses_an_answer_without_a_status() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"files": []})
+
+    async def go() -> str | None:
+        transport = httpx.MockTransport(handler)
+        async with GitHubClient("acme/shop", TOKEN, api_url=API_URL, transport=transport) as gh:
+            return await gh.compare_status("a" * 40, "main")
+
+    with pytest.raises(GitHubError, match="no status"):
+        asyncio.run(go())
+
+
 def test_requests_carry_auth_and_api_version_headers() -> None:
     seen: list[Mapping[str, str]] = []
     fake = FakeGitHub()
