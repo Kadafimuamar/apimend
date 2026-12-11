@@ -282,6 +282,34 @@ def test_create_branch_points_a_new_branch_at_a_planned_commit(git_repo: Path) -
         asyncio.run(create_branch(git_repo, "apimend/y", "--all"))
 
 
+def test_a_renamed_file_publishes_through_commit_from_diff(git_repo: Path) -> None:
+    """A rename prepared in a checkout (`git mv`, then an edit) is listed and diffed as a
+    delete plus an add, so `commit_from_diff` rebuilds it with both paths listed."""
+    base = asyncio.run(run_git(["rev-parse", "HEAD"], cwd=git_repo)).strip()
+
+    async def prepared() -> tuple[str, list[str]]:
+        await run_git(["mv", "sub/a.py", "sub/b.py"], cwd=git_repo)
+        (git_repo / "sub" / "b.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+        try:
+            return await sandbox.diff_since(git_repo, base), await sandbox.files_since(
+                git_repo, base
+            )
+        finally:
+            await run_git(["reset", "-q", "--hard", base], cwd=git_repo)
+
+    patch, files = asyncio.run(prepared())
+
+    assert files == ["sub/a.py", "sub/b.py"]
+    assert "rename from" not in patch
+    assert "deleted file mode" in patch
+    assert "new file mode" in patch
+    sha = asyncio.run(
+        commit_from_diff(git_repo, base=base, prefix="", diff=patch, files=files, message="mv")
+    )
+    tree = asyncio.run(run_git(["ls-tree", "-r", "--name-only", sha], cwd=git_repo))
+    assert tree.split() == ["sub/b.py"]
+
+
 def test_commit_skips_the_repos_hooks_and_signing(git_repo: Path) -> None:
     hook = git_repo / ".git" / "hooks" / "pre-commit"
     hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")

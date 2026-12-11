@@ -9,6 +9,7 @@ from apimend.config import ApimendConfig
 from apimend.models import WritePlan
 
 SHA = "a" * 40
+RUN_ID = "0123456789abcdef0123456789abcdef"
 
 
 def _pr(**over: Any) -> dict[str, Any]:
@@ -40,7 +41,7 @@ def _plan(**over: Any) -> dict[str, Any]:
         "repo": "acme/app",
         "workflow_run_id": "123",
         "workflow_run_attempt": "1",
-        "run_id": "run-1",
+        "run_id": RUN_ID,
         "release_id": "stripe/2026-01-01",
         "base_sha": SHA,
         "manifest_ref": "main",
@@ -62,6 +63,21 @@ def _plan(**over: Any) -> dict[str, Any]:
 def test_write_plan_round_trips_through_json() -> None:
     plan = WritePlan.model_validate(_plan())
     assert WritePlan.model_validate_json(plan.model_dump_json()) == plan
+
+
+@pytest.mark.parametrize(
+    "run_id",
+    [
+        "run-1",
+        "",
+        "0123456789ABCDEF0123456789ABCDEF",
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "0" * 33,
+    ],
+)
+def test_write_plan_run_id_is_a_uuid_in_hex(run_id: str) -> None:
+    with pytest.raises(ValidationError, match="run_id"):
+        WritePlan.model_validate(_plan(run_id=run_id))
 
 
 def test_write_plan_refuses_unknown_fields() -> None:

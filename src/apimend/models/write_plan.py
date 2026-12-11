@@ -23,6 +23,8 @@ MAX_BODY_CHARS = 65_536
 MAX_DIFF_CHARS = 1_000_000
 
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
+# `RunState.run_id`: a UUID as 32 lowercase hex digits (`uuid4().hex`).
+_RUN_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 Title = Annotated[str, Field(max_length=MAX_TITLE_CHARS)]
 Body = Annotated[str, Field(max_length=MAX_BODY_CHARS)]
@@ -111,6 +113,13 @@ class WritePlan(BaseModel):
     def _sha(cls, value: str) -> str:
         if not _SHA_RE.fullmatch(value):
             raise ValueError("base_sha must be 40 lowercase hex characters")
+        return value
+
+    @field_validator("run_id")
+    @classmethod
+    def _run_id(cls, value: str) -> str:
+        if not _RUN_ID_RE.fullmatch(value):
+            raise ValueError("run_id must be a UUID as 32 lowercase hex characters")
         return value
 
     @field_validator("working_directory", "config_path")

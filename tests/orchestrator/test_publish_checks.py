@@ -36,6 +36,7 @@ CHANGE = "acmepay/2026-11-01/charges-source-renamed"
 WEBHOOK_CHANGE = "acmepay/2026-11-01/webhook-charge-source-renamed"
 BRANCH = f"apimend/{RELEASE}"
 REPO = "acme/shop"
+RUN_ID = "0123456789abcdef0123456789abcdef"
 # The commit `_init_checkout` makes: empty, with a fixed identity, dates and message.
 BASE = "2c8a1ec558a15120acdbfe3a21367d6e605a7edf"
 _GIT_ID = ("-c", "user.name=apimend-test", "-c", "user.email=test@apimend.invalid")
@@ -82,7 +83,7 @@ def _plan(**overrides: Any) -> WritePlan:
         "repo": REPO,
         "workflow_run_id": "7",
         "workflow_run_attempt": "1",
-        "run_id": "run-1",
+        "run_id": RUN_ID,
         "release_id": RELEASE,
         "base_sha": BASE,
         "manifest_ref": MANIFEST_ID,

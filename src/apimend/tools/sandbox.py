@@ -642,10 +642,13 @@ async def worktree(repo: Path, ref: str = "HEAD") -> AsyncGenerator[Worktree, No
         await remove_worktree(wt)
 
 
-# Fixed prefixes and no textconv: the output must not depend on the user's git config,
-# so the working-tree diff and the staged diff of the same change compare equal.
+# Fixed prefixes, no textconv and no rename detection: the output must not depend on the
+# user's git config, so the working-tree diff and the staged diff of the same change
+# compare equal, and a rename is a delete plus an add, both paths listed (`files_since`,
+# `changed_files`), the same in prepare and in publish's `commit_from_diff`.
 _DIFF_OPTIONS = (
     "--no-color",
+    "--no-renames",
     "--no-ext-diff",
     "--no-textconv",
     "--src-prefix=a/",
@@ -672,7 +675,9 @@ async def diff_since(repo_dir: Path, base: str) -> str:
 async def files_since(repo_dir: Path, base: str) -> list[str]:
     """Files (relative to `repo_dir`) whose working-tree content differs from `base`."""
     sha = await resolve_commit(repo_dir, base)
-    out = await run_git(["diff", "--name-only", "--relative", "-z", sha, "--"], cwd=repo_dir)
+    out = await run_git(
+        ["diff", "--name-only", "--no-renames", "--relative", "-z", sha, "--"], cwd=repo_dir
+    )
     return sorted(name for name in out.split("\0") if name)
 
 
@@ -744,7 +749,7 @@ async def reset(repo_dir: Path) -> None:
 
 async def changed_files(repo_dir: Path) -> list[str]:
     # -z: raw paths, not C-quoted (which `git add` would not understand).
-    out = await run_git(["diff", "--name-only", "--relative", "-z"], cwd=repo_dir)
+    out = await run_git(["diff", "--name-only", "--no-renames", "--relative", "-z"], cwd=repo_dir)
     return sorted(name for name in out.split("\0") if name)
 
 

@@ -21,6 +21,7 @@ import posixpath
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Literal
 
 from apimend.agents.watcher import event_for
 from apimend.config import CONFIG_FILE, ApimendConfig, load_config
@@ -39,10 +40,10 @@ from apimend.memory.store import MemoryStore
 from apimend.memory.sync import with_digest_issue, with_item
 from apimend.models import Delivery, RepoMemory, RunState
 from apimend.models.delivery import Autonomy
-from apimend.models.memory import DigestIssue, DigestState, ItemRecord, TrackedItem
+from apimend.models.memory import DigestIssue, DigestState, ItemRecord, PRMeta, TrackedItem
 from apimend.models.write_plan import PlannedPullRequest, WritePlan
 from apimend.orchestrator import policy
-from apimend.orchestrator.features import publish_digest
+from apimend.orchestrator.features import is_migration, publish_digest
 from apimend.orchestrator.memory_run import (
     apply_outcome_patches,
     load_memory,
@@ -55,12 +56,14 @@ from apimend.registry.loader import load_manifest, registry_ids
 from apimend.registry.schema import Manifest
 from apimend.tools import sandbox, secret_guard
 from apimend.tools.github import (
+    META_PREFIX,
     CreatedItem,
     GitHubClient,
     check_repo_name,
     delete_branch,
     parse_meta,
     push_branch,
+    replace_meta,
 )
 
 _log = get_logger("apimend.orchestrator.publish")
@@ -410,15 +413,22 @@ async def publish_plan(
     ctx: PublishContext,
     memory_store: MemoryStore | None = None,
 ) -> RunResult:
-    """Re-check `plan` (`check_plan`, then each PR's commit and secret guard), then
-    write it: outcome patches, the migration PR (push create-only, open; the branch is
-    taken back if the open fails, and the error stops publish), the issues, the feature
-    PR (a failure becomes a note and the digest lists every candidate), the digest
-    issue, and memory: loaded fresh, the opened items recorded, saved with
-    compare-and-swap. A plan with no memory write makes no GitHub request at all.
+    """Re-check `plan`, then write it.
 
-    Raises `PlanRefused` before any write if a re-check fails. `memory_store` defaults
-    to the `apimend/state` branch of `target.repo`."""
+    Before any write: `check_plan` (in strict mode it reads GitHub first: the default
+    branch and the compare), `_check_writes`, each PR's commit from its diff and the
+    secret guard on it, and each PR's and issue's metadata block rebuilt from trusted
+    values (`_trusted_body`); then each PR's local branch is created. Every refusal is a
+    `PlanRefused`, and every local failure comes before the first GitHub write.
+
+    Then the writes, in a single run's order: outcome patches, the migration PR (push
+    create-only, open; the branch is taken back if the open fails, and the error stops
+    publish), the issues, the feature PR (a failure becomes a note and the digest lists
+    every candidate), the digest issue, and memory: loaded fresh, the opened items
+    recorded from the metadata publish built, saved with compare-and-swap. A plan with
+    no memory write makes no request after the re-checks (none at all when not strict).
+
+    `memory_store` defaults to the `apimend/state` branch of `target.repo`."""
     check_repo_name(target.repo)
     async with GitHubClient(
         target.repo, target.token, api_url=target.api_url, transport=target.transport
@@ -426,7 +436,33 @@ async def publish_plan(
         inputs = await check_plan(plan, ctx, gh)
         _check_writes(plan, inputs)
         checkout = ctx.checkout.resolve()
-        commits = [await _verified_commit(plan, pr, checkout, inputs) for pr in plan.pull_requests]
+        autonomy = inputs.config.autonomy
+        ready: list[_ReadyPR] = []
+        for pr in plan.pull_requests:
+            sha = await _verified_commit(plan, pr, checkout, inputs)
+            draft = planned_draft(pr, inputs.manifest, autonomy)
+            body, meta = _trusted_body(
+                pr.body,
+                plan=plan,
+                manifest=inputs.manifest,
+                change_ids=pr.change_ids,
+                action="draft_pr" if draft else "pr",
+                branch=pr.branch,
+            )
+            ready.append(_ReadyPR(pr=pr, sha=sha, draft=draft, body=body, meta=meta))
+        issues = [
+            _trusted_body(
+                issue.body,
+                plan=plan,
+                manifest=inputs.manifest,
+                change_ids=issue.change_ids,
+                action="issue",
+                branch=None,
+            )
+            for issue in plan.issues
+        ]
+        for item in ready:  # local only, so a taken name fails before any GitHub write
+            await sandbox.create_branch(checkout, item.pr.branch, item.sha)
         notes: list[str] = []
         state = RunState(repo=inputs.repo_dir, run_id=plan.run_id)
         if not plan.memory_write:  # nothing to write: `_check_writes` saw to that
@@ -445,25 +481,24 @@ async def publish_plan(
             tracked=tracked,
         )
 
-        opened: list[tuple[Delivery, CreatedItem]] = []
+        opened: list[tuple[Delivery, CreatedItem, PRMeta]] = []
         branch: str | None = None
         feature_branch: str | None = None
         feature_failed = False
-        autonomy = inputs.config.autonomy
-        for pr, sha in commits:
-            if pr.kind == "migration":
-                opened.append(await _open_pr(gh, target, checkout, pr, sha, inputs, autonomy))
-                branch = pr.branch
-        for issue in plan.issues:
+        for item in ready:
+            if item.pr.kind == "migration":
+                opened.append(await _open_pr(gh, target, checkout, item))
+                branch = item.pr.branch
+        for issue, (body, meta) in zip(plan.issues, issues, strict=True):
             delivery = Delivery(
-                kind="issue", title=issue.title, body=issue.body, change_ids=issue.change_ids
+                kind="issue", title=issue.title, body=body, change_ids=issue.change_ids
             )
-            opened.append((delivery, await gh.open_issue(title=issue.title, body=issue.body)))
-        for pr, sha in commits:
-            if pr.kind != "features":
+            opened.append((delivery, await gh.open_issue(title=issue.title, body=body), meta))
+        for item in ready:
+            if item.pr.kind != "features":
                 continue
             try:
-                opened.append(await _open_pr(gh, target, checkout, pr, sha, inputs, autonomy))
+                opened.append(await _open_pr(gh, target, checkout, item))
             except ToolError as exc:
                 # As a failed feature pass: the run keeps its migration PR, issues and
                 # memory, and the digest lists every candidate.
@@ -471,10 +506,10 @@ async def publish_plan(
                 notes.append(f"feature pass failed ({exc}); features listed in the digest")
                 feature_failed = True
             else:
-                feature_branch = pr.branch
+                feature_branch = item.pr.branch
 
-        for delivery, created in opened:
-            memory = with_item(memory, _record(delivery, created))
+        for delivery, created, meta in opened:
+            memory = with_item(memory, _record(delivery, created, meta))
             changed.add(created.number)
         stored: DigestState | None = None
         digest: DigestIssue | None = None
@@ -502,7 +537,7 @@ async def publish_plan(
     return RunResult(
         state=state.model_copy(update={"notes": all_notes}),
         release_id=plan.release_id,
-        opened=opened,
+        opened=[(delivery, created) for delivery, created, _meta in opened],
         branch=branch,
         notes=all_notes,
         digest=digest,
@@ -542,6 +577,25 @@ def _check_writes(plan: WritePlan, inputs: PublishInputs) -> None:
             raise PlanRefused(f"plan refused (branch): a {pr.kind} PR on {_shown(pr.branch)}")
     if any(not issue.change_ids for issue in plan.issues):
         raise PlanRefused("plan refused (change ids): an issue has none")
+    if any(pr.kind == "features" for pr in plan.pull_requests) and config.adoption != "pr":
+        raise PlanRefused(
+            f"plan refused (adoption): a feature PR under `adoption: {config.adoption}`"
+        )
+    # The split prepare makes (`features.is_migration`): a feature is never in the
+    # migration PR or an issue, a migration never in the feature PR.
+    changes = {change.id: change for change in inputs.manifest.changes}
+    delivered = [
+        *((pr.kind == "migration", pr.change_ids) for pr in plan.pull_requests),
+        *((True, issue.change_ids) for issue in plan.issues),
+    ]
+    for migration, change_ids in delivered:
+        for change_id in change_ids:
+            if is_migration(changes[change_id]) != migration:
+                kind = "a migration" if migration else "the feature PR"
+                raise PlanRefused(
+                    f"plan refused (change ids): {_shown(change_id)} does not belong in "
+                    f"{kind} delivery"
+                )
     if plan.digest is not None:
         known = {change.id for change in inputs.manifest.changes}
         listed = [
@@ -551,14 +605,56 @@ def _check_writes(plan: WritePlan, inputs: PublishInputs) -> None:
         ]
         if not set(listed) <= known:
             raise PlanRefused("plan refused (change ids): the digest lists other changes")
-    for body in [*(pr.body for pr in plan.pull_requests), *(i.body for i in plan.issues)]:
-        if parse_meta(body) is None:
-            raise PlanRefused("plan refused (metadata): a PR or issue body has no apimend metadata")
+
+
+@dataclass(frozen=True)
+class _ReadyPR:
+    """A PR that passed every re-check: its verified commit, the draft flag publish
+    chose, and its body with the metadata block publish built."""
+
+    pr: PlannedPullRequest
+    sha: str
+    draft: bool
+    body: str
+    meta: PRMeta
+
+
+def _trusted_body(
+    body: str,
+    *,
+    plan: WritePlan,
+    manifest: Manifest,
+    change_ids: list[str],
+    action: Literal["issue", "draft_pr", "pr"],
+    branch: str | None,
+) -> tuple[str, PRMeta]:
+    """`body` with its one metadata block replaced by one publish builds from trusted
+    values: the checked change ids, the loaded manifest's release and change digests,
+    the checked branch, the action publish takes, and no outcome. Memory and later
+    runs' dedup read this block, so nothing in it comes from the plan's text. A body
+    with no well-formed block, or more than one, is refused."""
+    if body.count(META_PREFIX) != 1 or parse_meta(body) is None:
+        raise PlanRefused(
+            "plan refused (metadata): a PR or issue body needs exactly one apimend metadata block"
+        )
+    changes = {change.id: change for change in manifest.changes}
+    meta = PRMeta(
+        release=manifest.release.id,
+        run_id=plan.run_id,
+        action=action,
+        change_ids=list(change_ids),
+        branch=branch,
+        change_digests={cid: change_digest(changes[cid]) for cid in change_ids},
+    )
+    trusted = replace_meta(body, meta)
+    if trusted.count(META_PREFIX) != 1 or parse_meta(trusted) != meta:
+        raise PlanRefused("plan refused (metadata): the metadata block cannot be replaced")
+    return trusted, meta
 
 
 async def _verified_commit(
     plan: WritePlan, pr: PlannedPullRequest, checkout: Path, inputs: PublishInputs
-) -> tuple[PlannedPullRequest, str]:
+) -> str:
     """Re-checks 4 and 5 for one PR: its diff, applied to `base_sha`, makes a commit
     that changes exactly its files and no refused path, and that commit passes the
     secret guard (old and new contents read from git) as does the diff's text."""
@@ -584,28 +680,21 @@ async def _verified_commit(
             f"plan refused (secret guard): {where} fails {len(violations)} check(s), "
             f"first {first.rule} in {_shown(first.file)}"
         )
-    return pr, sha
+    return sha
 
 
 async def _open_pr(
-    gh: GitHubClient,
-    target: GitHubTarget,
-    checkout: Path,
-    pr: PlannedPullRequest,
-    sha: str,
-    inputs: PublishInputs,
-    autonomy: Autonomy,
-) -> tuple[Delivery, CreatedItem]:
-    """Branch `pr.branch` at the verified commit `sha` (locally, then on GitHub,
-    create-only) and open the PR, a draft unless `planned_draft` allows otherwise. A PR
-    that fails to open takes its branch back, so it cannot block later runs."""
-    draft = planned_draft(pr, inputs.manifest, autonomy)
-    await sandbox.create_branch(checkout, pr.branch, sha)
+    gh: GitHubClient, target: GitHubTarget, checkout: Path, item: _ReadyPR
+) -> tuple[Delivery, CreatedItem, PRMeta]:
+    """Push `item`'s verified commit to its branch on GitHub, create-only, and open the
+    PR with the body and draft flag publish chose. A PR that fails to open takes its
+    branch back, so it cannot block later runs."""
+    pr = item.pr
     await push_branch(
         checkout,
         repo=target.repo,
         branch=pr.branch,
-        sha=sha,
+        sha=item.sha,
         token=target.token,
         server_url=target.server_url,
     )
@@ -614,8 +703,8 @@ async def _open_pr(
             head=pr.branch,
             base=await gh.default_branch(),
             title=pr.title,
-            body=pr.body,
-            draft=draft,
+            body=item.body,
+            draft=item.draft,
         )
     except GitHubError as exc:
         # Without its PR (and the metadata dedup reads) the branch would block every
@@ -624,7 +713,7 @@ async def _open_pr(
             await delete_branch(
                 repo=target.repo,
                 branch=pr.branch,
-                sha=sha,
+                sha=item.sha,
                 token=target.token,
                 server_url=target.server_url,
             )
@@ -632,16 +721,18 @@ async def _open_pr(
             raise GitHubError(f"{exc} (and {cleanup})") from exc
         raise
     delivery = Delivery(
-        kind="pull_request", draft=draft, title=pr.title, body=pr.body, change_ids=pr.change_ids
+        kind="pull_request",
+        draft=item.draft,
+        title=pr.title,
+        body=item.body,
+        change_ids=pr.change_ids,
     )
-    return delivery, created
+    return delivery, created, item.meta
 
 
-def _record(delivery: Delivery, created: CreatedItem) -> ItemRecord:
-    """The memory record of an item this run opened, from the metadata in its body."""
-    meta = parse_meta(delivery.body)
-    if meta is None:  # `_check_writes` refused a body without one
-        raise ToolError(f"opened #{created.number} has no apimend metadata")
+def _record(delivery: Delivery, created: CreatedItem, meta: PRMeta) -> ItemRecord:
+    """The memory record of an item this run opened, from the metadata publish built
+    for it (never from the plan's body)."""
     return ItemRecord.from_tracked(
         TrackedItem(
             number=created.number,

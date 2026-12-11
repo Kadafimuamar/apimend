@@ -58,8 +58,10 @@ _LISTED: tuple[Action, ...] = ("digest", "draft_pr", "pr")
 _TO_PR: tuple[Action, ...] = ("draft_pr", "pr")
 
 
-def _is_migration(change: Change) -> bool:
-    """A feature that replaces another change migrates like any other change."""
+def is_migration(change: Change) -> bool:
+    """Whether `change` goes to the migration pass (and PR), not the feature pass. A
+    feature that replaces another change migrates like any other change. Publish checks
+    each PR's change ids with this same test."""
     if change.category != "feature":
         return True
     return change.adoption is not None and change.adoption.replaces is not None
@@ -76,8 +78,8 @@ def _subset(manifest: Manifest, changes: list[Change]) -> Manifest | None:
 
 def split_manifest(manifest: Manifest) -> tuple[Manifest | None, Manifest | None]:
     """(migration changes, feature changes); a side with no changes is `None`."""
-    migrations = [c for c in manifest.changes if _is_migration(c)]
-    features = [c for c in manifest.changes if not _is_migration(c)]
+    migrations = [c for c in manifest.changes if is_migration(c)]
+    features = [c for c in manifest.changes if not is_migration(c)]
     return _subset(manifest, migrations), _subset(manifest, features)
 
 

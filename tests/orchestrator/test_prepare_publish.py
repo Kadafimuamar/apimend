@@ -14,11 +14,14 @@ from typing import Any, Literal
 
 import pytest
 from github_fake import API_URL, FakeGitHub
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from apimend.config import ApimendConfig
 from apimend.errors import PlanRefused
-from apimend.models import Autonomy
-from apimend.models.write_plan import WritePlan
+from apimend.memory.store import parse_memory
+from apimend.models import Autonomy, PRMeta
+from apimend.models.write_plan import PlannedIssue, WritePlan
 from apimend.orchestrator import publish
 from apimend.orchestrator.github_run import (
     GitHubTarget,
@@ -28,10 +31,18 @@ from apimend.orchestrator.github_run import (
     run_github,
 )
 from apimend.orchestrator.publish import PublishContext, manifest_digest, publish_plan
+from apimend.registry.digest import change_digest
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
+from apimend.tools import github as github_tools
 from apimend.tools import sandbox
-from apimend.tools.github import DIGEST_TITLE, parse_digest_meta
+from apimend.tools.github import (
+    DIGEST_TITLE,
+    parse_digest_meta,
+    parse_meta,
+    render_meta,
+    replace_meta,
+)
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
 
@@ -172,10 +183,14 @@ def _edited_diff(repo: Path, diff: str, edit: Callable[[Path], None]) -> tuple[s
 
 
 def _no_push(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any push or branch deletion, wherever the name is looked up."""
+
     async def refuse(*args: object, **kwargs: object) -> None:
         raise AssertionError("prepare must not push")
 
-    monkeypatch.setattr(publish, "push_branch", refuse)
+    for name in ("push_branch", "delete_branch"):
+        monkeypatch.setattr(github_tools, name, refuse)
+        monkeypatch.setattr(publish, name, refuse)
 
 
 # --- prepare ------------------------------------------------------------------------
@@ -486,3 +501,292 @@ def test_feature_pr_failure_uses_the_fallback_digest(
     state = parse_digest_meta(issue["body"])
     assert state is not None
     assert [(e.change_id, e.adopted_in) for e in state.entries] == [(FEATURE, None)]
+
+
+# --- fix round 1: metadata publish builds itself ------------------------------------
+
+
+def _stored_record(fake: FakeGitHub, number: int) -> dict[str, object]:
+    text = fake.memory_json()
+    assert text is not None
+    record = parse_memory(text).items[str(number)]
+    return record.model_dump(
+        include={"release", "branch", "action", "change_ids", "change_digests"}
+    )
+
+
+def _forged(meta: PRMeta, case: str) -> PRMeta:
+    forged: dict[str, dict[str, object]] = {
+        "change_ids": {"change_ids": ["acmepay/1999-01-01/forged"]},
+        "release": {"release": "acmepay-1999-01-01"},
+        "branch": {"branch": "apimend/elsewhere"},
+        "digest": {"change_digests": dict.fromkeys(meta.change_ids, "0" * 16)},
+        "action": {"action": "pr"},  # autonomy draft_pr forces a draft
+        "outcome": {"outcome": {"status": "merged", "learned": False}},
+    }
+    return PRMeta.model_validate({**meta.model_dump(), **forged[case]})
+
+
+@pytest.mark.parametrize("case", ["change_ids", "release", "branch", "digest", "action", "outcome"])
+def test_publish_rebuilds_a_forged_pr_metadata_block(
+    sample_git_repo: Path, sample_python: Path, remote: Path, case: str
+) -> None:
+    """The PR body's metadata block is what memory and later runs' dedup read. Publish
+    replaces whatever the plan carries with one built from trusted values."""
+    fake = FakeGitHub()
+    prepared = _prepare(sample_git_repo, sample_python, fake, remote)
+    [pr] = prepared.plan.pull_requests
+    honest = parse_meta(pr.body)
+    assert honest is not None
+    forged_body = replace_meta(pr.body, _forged(honest, case))
+    assert parse_meta(forged_body) != honest
+    plan = _with_pr(prepared.plan, body=forged_body)
+
+    result = _publish(plan, fake, remote, _ctx(sample_git_repo, plan))
+
+    [pull] = [c for c in fake.writes if c.path.endswith("/pulls")]
+    assert pull.json["draft"] is True
+    assert pull.json["body"] == pr.body  # the honest block, byte for byte
+    assert parse_meta(pull.json["body"]) == honest
+    assert honest.change_ids == [CHANGE, WEBHOOK_CHANGE]
+    assert (honest.release, honest.branch, honest.action) == (
+        "acmepay-2026-11-01",
+        BRANCH,
+        "draft_pr",
+    )
+    assert honest.outcome is None
+    assert _stored_record(fake, 1) == {
+        "release": honest.release,
+        "branch": honest.branch,
+        "action": honest.action,
+        "change_ids": honest.change_ids,
+        "change_digests": honest.change_digests,
+    }
+    [(delivery, _item)] = result.opened
+    assert delivery.body == pr.body
+
+
+def test_publish_rebuilds_a_forged_issue_metadata_block(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+    config = ApimendConfig(autonomy="issue")
+    prepared = _prepare(sample_git_repo, sample_python, fake, remote, config=config)
+    [issue] = prepared.plan.issues
+    honest = parse_meta(issue.body)
+    assert honest is not None
+    forged = honest.model_copy(
+        update={"release": "acmepay-1999-01-01", "change_ids": ["acmepay/1999-01-01/forged"]}
+    )
+    tampered = issue.model_copy(update={"body": replace_meta(issue.body, forged)})
+    plan = prepared.plan.model_copy(update={"issues": [tampered]})
+
+    _publish(plan, fake, remote, _ctx(sample_git_repo, plan, config=config))
+
+    [post] = [c for c in fake.writes if c.path == f"/repos/{fake.repo}/issues"]
+    assert parse_meta(post.json["body"]) == honest
+    assert (honest.action, honest.branch) == ("issue", None)
+    assert _stored_record(fake, 1)["change_ids"] == honest.change_ids == [CHANGE, WEBHOOK_CHANGE]
+
+
+@pytest.mark.parametrize("blocks", [0, 2])
+def test_publish_refuses_a_body_without_exactly_one_metadata_block(
+    sample_git_repo: Path, sample_python: Path, remote: Path, blocks: int
+) -> None:
+    fake = FakeGitHub()
+    prepared = _prepare(sample_git_repo, sample_python, fake, remote)
+    [pr] = prepared.plan.pull_requests
+    meta = parse_meta(pr.body)
+    assert meta is not None
+    block = render_meta(meta)
+    body = pr.body.replace(block, "") if blocks == 0 else pr.body + "\n" + block + "\n"
+    plan = _with_pr(prepared.plan, body=body)
+
+    with pytest.raises(PlanRefused, match=r"plan refused \(metadata\): .*exactly one"):
+        _publish(plan, fake, remote, _ctx(sample_git_repo, plan))
+
+    assert fake.writes == []
+    assert _remote_refs(remote) == ""
+    assert _git(sample_git_repo, "branch", "--list", "apimend/*") == ""
+
+
+# --- fix round 1: adoption and the feature/migration split --------------------------
+
+
+def test_publish_refuses_a_feature_in_the_migration_pr_or_an_issue(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    manifest = load_manifest(FEATURES)
+    fake = FakeGitHub()
+    prepared = _prepare(sample_git_repo, sample_python, fake, remote, manifest=manifest)
+    [pr] = prepared.plan.pull_requests
+    assert (pr.kind, pr.change_ids) == ("migration", [CHANGE])
+    ctx = _ctx(sample_git_repo, prepared.plan, manifest=manifest, config=ApimendConfig())
+
+    with_feature = _with_pr(
+        prepared.plan,
+        change_ids=[CHANGE, FEATURE],
+        actions={CHANGE: "draft_pr", FEATURE: "draft_pr"},
+    )
+    with pytest.raises(PlanRefused, match=r"plan refused \(change ids\): .*version-header"):
+        _publish(with_feature, fake, remote, ctx)
+    issue = PlannedIssue(title="t", body=pr.body, change_ids=[FEATURE])
+    feature_issue = prepared.plan.model_copy(update={"issues": [issue]})
+    with pytest.raises(PlanRefused, match=r"plan refused \(change ids\): .*version-header"):
+        _publish(feature_issue, fake, remote, ctx)
+
+    assert fake.writes == []
+    assert _remote_refs(remote) == ""
+
+
+def test_feature_pr_needs_adoption_pr_and_feature_changes_only(
+    sample_git_repo: Path, sample_python: Path, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also Minor 2: prepare's feature pass makes only GET requests."""
+    _no_push(monkeypatch)
+    _http_migrated(sample_git_repo)
+    manifest = load_manifest(FEATURES)
+    config = ApimendConfig(adoption="pr")
+    fake = FakeGitHub()
+    prepared = _prepare(
+        sample_git_repo, sample_python, fake, remote, config=config, manifest=manifest
+    )
+    assert {c.method for c in fake.calls} == {"GET"}
+    [pr] = prepared.plan.pull_requests
+    assert (pr.kind, pr.change_ids) == ("features", [FEATURE])
+    monkeypatch.undo()
+
+    digest_only = ApimendConfig(adoption="digest")
+    with pytest.raises(PlanRefused, match=r"plan refused \(adoption\): .*`adoption: digest`"):
+        _publish(
+            prepared.plan,
+            fake,
+            remote,
+            _ctx(sample_git_repo, prepared.plan, manifest=manifest, config=digest_only),
+        )
+    with_migration = _with_pr(
+        prepared.plan,
+        change_ids=[FEATURE, CHANGE],
+        actions={FEATURE: "draft_pr", CHANGE: "draft_pr"},
+    )
+    with pytest.raises(PlanRefused, match=r"plan refused \(change ids\): .*source-renamed"):
+        _publish(
+            with_migration,
+            fake,
+            remote,
+            _ctx(sample_git_repo, with_migration, manifest=manifest, config=config),
+        )
+
+    assert fake.writes == []
+    assert _remote_refs(remote) == ""
+
+
+def test_outcome_planning_in_prepare_makes_only_get_requests(
+    sample_git_repo: Path, sample_python: Path, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Minor 2: a closed PR with a comment; prepare learns its outcome (the model runs)
+    and plans the patch, without writing it."""
+    fake = FakeGitHub()
+    _run_github(sample_git_repo, sample_python, fake, remote, config=ApimendConfig())
+    fake.close(1, merged=False)
+    fake.add_comment(1, "We're moving off AcmePay, please don't migrate.")
+    calls = len(fake.calls)
+    _no_push(monkeypatch)
+    learned: dict[str, object] = {"reason": "Team is moving off AcmePay", "rules": []}
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, learned)])
+
+    prepared = asyncio.run(
+        prepare_run(
+            sample_git_repo,
+            load_manifest(MANIFEST),
+            load_spec(OLD_SPEC),
+            load_spec_document(NEW_SPEC),
+            config=ApimendConfig(),
+            target=_target(fake, remote),
+            manifest_ref=MANIFEST_ID,
+            config_path=None,
+            working_directory=".",
+            python=sample_python,
+            models={"liaison": FunctionModel(respond)},
+            use_llm=True,
+        )
+    )
+
+    assert {c.method for c in fake.calls[calls:]} == {"GET"}
+    [patch] = prepared.plan.outcome_patches
+    assert patch.number == 1
+    assert patch.outcome is not None
+    assert (patch.outcome.status, patch.outcome.reason, patch.outcome.learned) == (
+        "closed",
+        "Team is moving off AcmePay",
+        True,
+    )
+
+
+# --- fix round 1: the diff-text guard on a file the AST guard skips -----------------
+
+
+def test_publish_refuses_a_credential_added_to_a_non_python_file(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    fake = FakeGitHub()
+    prepared = _prepare(sample_git_repo, sample_python, fake, remote)
+    [pr] = prepared.plan.pull_requests
+
+    def leak(repo: Path) -> None:
+        path = repo / "README.md"
+        path.write_text(path.read_text() + "\nkey: sk_live_51Habcdefghijklmn\n")
+
+    diff, files = _edited_diff(sample_git_repo, pr.diff, leak)
+    assert "README.md" in files
+    plan = _with_pr(prepared.plan, diff=diff, files=files)
+
+    with pytest.raises(PlanRefused, match=r"secret guard.*literal_credential in 'README\.md'"):
+        _publish(plan, fake, remote, _ctx(sample_git_repo, plan))
+
+    assert fake.writes == []
+    assert _remote_refs(remote) == ""
+
+
+def test_dedup_digest_is_the_loaded_manifests_when_prepare_rewrites_a_change(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """With no webhooks in the to_version spec, `check_fix_inputs` turns the webhook
+    change `assisted`, which changes its digest. Publish writes the loaded manifest's
+    digests into the metadata, and prepare dedups against the same ones, so a closed
+    item is not re-proposed on the next run."""
+    to_spec = {k: v for k, v in load_spec_document(NEW_SPEC).items() if k != "webhooks"}
+    manifest = load_manifest(MANIFEST)
+    fake = FakeGitHub()
+
+    def run() -> RunResult:
+        return asyncio.run(
+            run_github(
+                sample_git_repo,
+                manifest,
+                load_spec(OLD_SPEC),
+                to_spec,
+                config=ApimendConfig(),
+                target=_target(fake, remote),
+                python=sample_python,
+            )
+        )
+
+    first = run()
+
+    assert first.opened
+    loaded = {c.id: change_digest(c) for c in manifest.changes}
+    memory = parse_memory(fake.memory_json() or "")
+    for _delivery, item in first.opened:
+        record = memory.items[str(item.number)]
+        assert record.change_digests == {cid: loaded[cid] for cid in record.change_ids}
+        fake.close(item.number, merged=False)
+    deliveries = len(fake.delivery_writes)
+
+    second = run()
+
+    assert second.opened == []
+    assert len(fake.delivery_writes) == deliveries
+    assert {d.action for d in second.state.decisions} == {"skip"}

@@ -257,6 +257,9 @@ async def _prepare(
     (`run_github`). The checkout is read only once the stages are built, as before the
     split."""
     digest = manifest_digest(manifest)  # of the manifest as loaded, which publish reloads
+    # Change digests as publish computes them for the metadata it writes: of the changes
+    # as loaded, before `check_fix_inputs` may rewrite one, so dedup compares like with like.
+    loaded_digests = _digests(manifest)
     manifest = check_fix_inputs(manifest, from_spec, to_spec)
     check_repo_name(target.repo)
     release = manifest.release.id
@@ -339,8 +342,8 @@ async def _prepare(
     notes: list[str] = []
 
     migrations, features = split_manifest(manifest)
-    mig_digests = _digests(migrations)
-    feat_digests = _digests(features)
+    mig_digests = {cid: loaded_digests[cid] for cid in _digests(migrations)}
+    feat_digests = {cid: loaded_digests[cid] for cid in _digests(features)}
 
     async with GitHubClient(
         target.repo, target.token, api_url=target.api_url, transport=target.transport
