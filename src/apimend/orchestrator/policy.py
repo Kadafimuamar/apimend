@@ -69,6 +69,11 @@ def _trust_cap(event: ChangeEvent) -> tuple[Action, str]:
     return "pr", f"trust tier `{event.provenance}`"
 
 
+def trust_cap(event: ChangeEvent) -> Action:
+    """The cap of the event's trust tier alone: the release's, the same for every change."""
+    return _trust_cap(event)[0]
+
+
 def manifest_cap(event: ChangeEvent) -> Action:
     """The most a change can get from its manifest alone: its fixability, its kind's
     ceiling and the trust tier. Publish recomputes it without trusting prepare."""

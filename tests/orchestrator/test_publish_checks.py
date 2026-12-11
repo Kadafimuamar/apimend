@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ import pytest
 from github_fake import API_URL, FakeGitHub
 
 from apimend.config import ApimendConfig
-from apimend.errors import PlanRefused, ToolError
+from apimend.errors import ConfigError, PlanRefused, ToolError
 from apimend.models.delivery import Autonomy
 from apimend.models.write_plan import PlannedIssue, PlannedPullRequest, WritePlan
 from apimend.orchestrator.publish import (
@@ -24,6 +25,7 @@ from apimend.orchestrator.publish import (
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
 from apimend.tools.github import GitHubClient
+from apimend.tools.sandbox import run_git
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_FILE = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
@@ -33,8 +35,28 @@ RELEASE = "acmepay-2026-11-01"
 CHANGE = "acmepay/2026-11-01/charges-source-renamed"
 WEBHOOK_CHANGE = "acmepay/2026-11-01/webhook-charge-source-renamed"
 BRANCH = f"apimend/{RELEASE}"
-BASE = "a" * 40
 REPO = "acme/shop"
+# The commit `_init_checkout` makes: empty, with a fixed identity, dates and message.
+BASE = "2c8a1ec558a15120acdbfe3a21367d6e605a7edf"
+_GIT_ID = ("-c", "user.name=apimend-test", "-c", "user.email=test@apimend.invalid")
+_GIT_DATES = {
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+}
+
+
+def _git(repo: Path, *args: str) -> str:
+    return asyncio.run(run_git([*_GIT_ID, *args], cwd=repo, env=_GIT_DATES)).strip()
+
+
+def _init_checkout(checkout: Path) -> None:
+    """A git checkout at `BASE`, once; files tests add stay untracked."""
+    checkout.mkdir(parents=True, exist_ok=True)
+    if (checkout / ".git").exists():
+        return
+    _git(checkout, "init", "-q")
+    _git(checkout, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base")
+    assert _git(checkout, "rev-parse", "HEAD") == BASE
 
 
 def _pr(**overrides: Any) -> PlannedPullRequest:
@@ -80,12 +102,16 @@ def _plan(**overrides: Any) -> WritePlan:
 
 
 def _ctx(checkout: Path, *, strict: bool = True, **overrides: Any) -> PublishContext:
+    _init_checkout(checkout)
     fields: dict[str, Any] = {
         "repo": REPO,
         "checkout": checkout,
         "strict": strict,
         "workflow_run_id": "7",
         "workflow_run_attempt": "1",
+        "working_directory": ".",
+        "config_path": None,
+        "expected_base": BASE,
         "registry_dir": None,
     }
     fields.update(overrides)
@@ -111,7 +137,7 @@ def _refused(plan: WritePlan, ctx: PublishContext, fake: FakeGitHub, check: str)
     with pytest.raises(PlanRefused) as info:
         _check(plan, ctx, fake)
     message = str(info.value)
-    assert check in message
+    assert f"plan refused ({check}):" in message
     assert not fake.writes
     return message
 
@@ -188,7 +214,7 @@ def test_check_plan_loads_a_manifest_path_from_the_working_directory(tmp_path: P
     (tmp_path / "svc" / "ops").mkdir(parents=True)
     shutil.copy(MANIFEST_FILE, tmp_path / "svc" / "ops" / "m.yaml")
     plan = _plan(manifest_ref="ops/m.yaml", working_directory="svc")
-    inputs = _check(plan, _ctx(tmp_path), _fake())
+    inputs = _check(plan, _ctx(tmp_path, working_directory="svc"), _fake())
     assert inputs.manifest == MANIFEST
     assert inputs.repo_dir == (tmp_path / "svc").resolve()
     assert inputs.prefix == "svc"
@@ -242,9 +268,11 @@ def test_check_plan_loads_the_config_path_or_the_working_directorys_config(
     (tmp_path / "svc").mkdir()
     (tmp_path / "svc" / ".apimend.yml").write_text("autonomy: report\n")
     (tmp_path / "ci.yml").write_text("autonomy: pr\n")
-    found = _check(_plan(working_directory="svc"), _ctx(tmp_path), _fake())
+    svc = _ctx(tmp_path, working_directory="svc")
+    found = _check(_plan(working_directory="svc"), svc, _fake())
     assert found.config.autonomy == "report"
-    explicit = _check(_plan(working_directory="svc", config_path="ci.yml"), _ctx(tmp_path), _fake())
+    ci = _ctx(tmp_path, working_directory="svc", config_path="ci.yml")
+    explicit = _check(_plan(working_directory="svc", config_path="ci.yml"), ci, _fake())
     assert explicit.config.autonomy == "pr"
     default = _check(_plan(), _ctx(tmp_path), _fake())
     assert default.config == ApimendConfig()
@@ -255,7 +283,8 @@ def test_check_plan_refuses_a_config_path_outside_the_checkout(tmp_path: Path) -
     checkout.mkdir()
     (tmp_path / "outside.yml").write_text("autonomy: pr\n")
     (checkout / "ci.yml").symlink_to(tmp_path / "outside.yml")
-    _refused(_plan(config_path="ci.yml"), _ctx(checkout), _fake(), "config path")
+    ctx = _ctx(checkout, config_path="ci.yml")
+    _refused(_plan(config_path="ci.yml"), ctx, _fake(), "config path")
     (checkout / ".apimend.yml").symlink_to(tmp_path / "outside.yml")
     _refused(_plan(), _ctx(checkout), _fake(), "config path")
 
@@ -265,8 +294,9 @@ def test_check_plan_refuses_a_working_directory_outside_the_checkout(tmp_path: P
     checkout.mkdir()
     (tmp_path / "elsewhere").mkdir()
     (checkout / "svc").symlink_to(tmp_path / "elsewhere")
-    _refused(_plan(working_directory="svc"), _ctx(checkout), _fake(), "working directory")
-    _refused(_plan(working_directory="missing"), _ctx(checkout), _fake(), "working directory")
+    for wd in ("svc", "missing"):
+        ctx = _ctx(checkout, working_directory=wd)
+        _refused(_plan(working_directory=wd), ctx, _fake(), "working directory")
 
 
 # --- check 4: branches ---------------------------------------------------------------
@@ -302,7 +332,7 @@ def test_check_plan_refuses_an_unknown_change_id(tmp_path: Path) -> None:
         _plan(pull_requests=[_pr(actions={CHANGE: "pr", unknown: "pr"})]),
         _plan(issues=[PlannedIssue(title="t", body="b", change_ids=[unknown])]),
     ):
-        _refused(plan, _ctx(tmp_path), _fake(), "change id")
+        _refused(plan, _ctx(tmp_path), _fake(), "change ids")
 
 
 def test_check_plan_refuses_more_issues_than_changes(tmp_path: Path) -> None:
@@ -401,7 +431,7 @@ def test_check_plan_refuses_an_escaping_manifest_ref(tmp_path: Path, value: str)
     checkout = tmp_path / "checkout"
     (checkout / "svc").mkdir(parents=True)
     plan = _unchecked_plan(manifest_ref=value, working_directory="svc")
-    message = _refused(plan, _ctx(checkout), _fake(), "manifest path")
+    message = _refused(plan, _ctx(checkout, working_directory="svc"), _fake(), "manifest path")
     assert "absolute path" in message or "leaves the checkout" in message
 
 
@@ -410,4 +440,126 @@ def test_check_plan_accepts_a_manifest_above_the_working_directory(tmp_path: Pat
     (tmp_path / "manifests").mkdir()
     shutil.copy(MANIFEST_FILE, tmp_path / "manifests" / "m.yaml")
     plan = _plan(manifest_ref="../manifests/m.yaml", working_directory="svc")
-    assert _check(plan, _ctx(tmp_path), _fake()).manifest == MANIFEST
+    ctx = _ctx(tmp_path, working_directory="svc")
+    assert _check(plan, ctx, _fake()).manifest == MANIFEST
+
+
+@pytest.mark.parametrize("value", ["/etc", "../x", "a/../../x"])
+def test_check_plan_refuses_an_escaping_working_directory_of_the_job(
+    tmp_path: Path, value: str
+) -> None:
+    plan = _unchecked_plan(working_directory=value)
+    message = _refused(plan, _ctx(tmp_path, working_directory=value), _fake(), "working directory")
+    assert "absolute path" in message or "leaves the checkout" in message
+
+
+# --- fix round 1: draft fails closed ---------------------------------------------------
+
+
+def test_check_plan_refuses_a_pr_with_no_change_ids(tmp_path: Path) -> None:
+    plan = _plan(pull_requests=[_pr(change_ids=[], actions={})])
+    _refused(plan, _ctx(tmp_path), _fake(), "change ids")
+
+
+@pytest.mark.parametrize(
+    ("change_ids", "actions"),
+    [
+        ([CHANGE], {CHANGE: "pr", WEBHOOK_CHANGE: "pr"}),  # an action for a change not listed
+        ([CHANGE, WEBHOOK_CHANGE], {CHANGE: "pr"}),  # a listed change with no action
+        ([CHANGE], {WEBHOOK_CHANGE: "pr"}),
+    ],
+)
+def test_check_plan_refuses_actions_other_than_the_change_ids(
+    tmp_path: Path, change_ids: list[str], actions: dict[str, str]
+) -> None:
+    plan = _plan(pull_requests=[_pr(change_ids=change_ids, actions=actions)])
+    _refused(plan, _ctx(tmp_path), _fake(), "change ids")
+
+
+def test_planned_draft_forced_for_a_pr_with_no_change_ids() -> None:
+    assert planned_draft(_pr(change_ids=[], actions={}), MANIFEST, "pr")
+    assert planned_draft(_pr(change_ids=[], actions={WEBHOOK_CHANGE: "pr"}), MANIFEST, "pr")
+
+
+@pytest.mark.parametrize("change_ids", [[], [CHANGE], [WEBHOOK_CHANGE], ["acmepay/x/unknown"]])
+def test_planned_draft_forced_by_a_generated_manifest_whatever_ids_are_listed(
+    change_ids: list[str],
+) -> None:
+    release = MANIFEST.release.model_copy(update={"provenance": "generated"})
+    generated = MANIFEST.model_copy(update={"release": release})
+    pr = _pr(change_ids=change_ids, actions=dict.fromkeys(change_ids, "pr"))
+    assert planned_draft(pr, generated, "pr")
+
+
+# --- fix round 1: the base commit and the checkout -------------------------------------
+
+
+def test_check_plan_refuses_a_base_other_than_the_expected_one(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path, expected_base="b" * 40)
+    fake = _fake()
+    _refused(_plan(), ctx, fake, "base commit")
+    assert fake.calls == []
+    # In-process too, when the context names one.
+    _refused(_plan(), _ctx(tmp_path, strict=False, expected_base="b" * 40), fake, "base commit")
+
+
+def test_check_plan_refuses_a_strict_context_without_an_expected_base(tmp_path: Path) -> None:
+    fake = _fake()
+    _refused(_plan(), _ctx(tmp_path, expected_base=None), fake, "base commit")
+    assert fake.calls == []
+
+
+def test_check_plan_refuses_a_checkout_at_another_commit(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    _git(tmp_path, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "newer")
+    message = _refused(_plan(), ctx, _fake(), "checkout")
+    assert _git(tmp_path, "rev-parse", "HEAD") in message
+
+
+def test_check_plan_refuses_a_checkout_that_is_not_a_git_root(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    (tmp_path / "sub").mkdir()
+    _refused(_plan(), replace(ctx, checkout=tmp_path / "sub"), _fake(), "checkout")
+    plain = tmp_path.parent / f"{tmp_path.name}-plain"
+    plain.mkdir()
+    _refused(_plan(), replace(ctx, checkout=plain), _fake(), "checkout")
+
+
+def test_a_strict_context_never_carries_in_process_overrides(tmp_path: Path) -> None:
+    base = _ctx(tmp_path)
+    for ctx in (replace(base, manifest=MANIFEST), replace(base, config=ApimendConfig())):
+        fake = _fake()
+        with pytest.raises(ConfigError, match="strict"):
+            _check(_plan(), ctx, fake)
+        assert fake.calls == []
+
+
+# --- fix round 1: the job, not the plan, picks the config ------------------------------
+
+
+def test_check_plan_refuses_a_config_path_other_than_the_jobs(tmp_path: Path) -> None:
+    (tmp_path / "tests" / "fixtures").mkdir(parents=True)
+    (tmp_path / "tests" / "fixtures" / "permissive.yml").write_text("autonomy: pr\n")
+    (tmp_path / ".apimend.yml").write_text("autonomy: report\n")
+    plan = _plan(config_path="tests/fixtures/permissive.yml")
+    _refused(plan, _ctx(tmp_path), _fake(), "config path")
+    _refused(_plan(), _ctx(tmp_path, config_path=".apimend.yml"), _fake(), "config path")
+    assert _check(_plan(), _ctx(tmp_path), _fake()).config.autonomy == "report"
+
+
+def test_check_plan_refuses_a_working_directory_other_than_the_jobs(tmp_path: Path) -> None:
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / ".apimend.yml").write_text("autonomy: pr\n")
+    _refused(_plan(working_directory="fixtures"), _ctx(tmp_path), _fake(), "working directory")
+    # The same directory, spelled differently, is the same one.
+    ctx = _ctx(tmp_path, working_directory="fixtures/")
+    assert _check(_plan(working_directory="./fixtures"), ctx, _fake()).prefix == "fixtures"
+
+
+@pytest.mark.parametrize("kind", ["dangling", "directory"])
+def test_the_default_config_lookup_skips_what_is_not_a_file(tmp_path: Path, kind: str) -> None:
+    if kind == "dangling":
+        (tmp_path / ".apimend.yml").symlink_to(tmp_path / "gone.yml")
+    else:
+        (tmp_path / ".apimend.yml").mkdir()
+    assert _check(_plan(), _ctx(tmp_path), _fake()).config == ApimendConfig()
