@@ -559,6 +559,17 @@ async def _git_root(repo: Path) -> Path:
     return Path(out.strip()).resolve()
 
 
+async def checkout_location(repo: Path) -> tuple[Path, str]:
+    """(git top level, working directory): `repo`'s checkout and its place in it, as
+    `prepare_run` records them in the plan. A repo outside its own top level is a
+    `ConfigError`."""
+    root = await _git_root(repo)
+    try:
+        return root, _working_directory(repo, root)
+    except ValueError as exc:
+        raise ConfigError(f"{repo} is outside its git checkout {root}") from exc
+
+
 def _working_directory(repo: Path, git_root: Path) -> str:
     """`repo` relative to `git_root`, POSIX style; "." at the root."""
     return repo.resolve().relative_to(git_root).as_posix()

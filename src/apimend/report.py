@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 
 from apimend.agents.repo_tools import sanitize
-from apimend.models import CheckResult, MigrationPlan, RunState, SiteOutcome
+from apimend.models import CheckResult, MigrationPlan, RunState, SiteOutcome, WritePlan
 from apimend.orchestrator.github_run import RunResult
 from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.policy import unfollowed_in
@@ -161,9 +161,15 @@ def render_report(result: FixResult) -> str:
     return "\n".join(lines)
 
 
-def render_summary(result: RunResult) -> str:
-    """The GitHub Actions job summary: one row per change, with what was opened."""
+def render_summary(result: RunResult, *, planned: WritePlan | None = None) -> str:
+    """The GitHub Actions job summary: one row per change, with what was opened. With
+    `planned` (a `prepare` run, nothing opened yet), the changes the plan delivers show
+    `(planned)` where a URL would be."""
     links: dict[str, str] = dict(result.duplicates)
+    if planned is not None:
+        for item in (*planned.pull_requests, *planned.issues):
+            for change_id in item.change_ids:
+                links[change_id] = "(planned)"
     for delivery, item in result.opened:
         for change_id in delivery.change_ids:
             links[change_id] = item.url
@@ -185,6 +191,26 @@ def render_summary(result: RunResult) -> str:
         lines += [f"| {c.name} | {c.status} | {_cell(c.summary)} |" for c in report.checks]
         lines.append("")
     lines += _opportunities_section(result, links)
+    if planned is not None and planned.digest is not None:
+        lines += ["Digest issue: (planned)", ""]
+    if result.notes:
+        lines += ["### Memory", "", *(f"- {memory_line(note)}" for note in result.notes), ""]
+    return "\n".join(lines)
+
+
+def render_opened(result: RunResult) -> str:
+    """The publish job's summary section: what it opened, with URLs."""
+    lines = [f"## apimend: {result.release_id}: opened", ""]
+    for delivery, item in result.opened:
+        kind = "issue"
+        if delivery.kind == "pull_request":
+            kind = "draft PR" if delivery.draft else "PR"
+        lines.append(f"- {kind}: {item.url}")
+    if result.digest is not None and result.digest.state == "open":
+        lines.append(f"- digest issue: {result.digest.url}")
+    if not result.opened and (result.digest is None or result.digest.state != "open"):
+        lines.append("Nothing opened.")
+    lines.append("")
     if result.notes:
         lines += ["### Memory", "", *(f"- {memory_line(note)}" for note in result.notes), ""]
     return "\n".join(lines)
