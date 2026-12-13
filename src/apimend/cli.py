@@ -934,6 +934,14 @@ def publish(
         str | None,
         typer.Option(help="Config file, relative to the checkout root (default: .apimend.yml)."),
     ] = None,
+    manifest: Annotated[
+        str | None,
+        typer.Option(
+            "--manifest",
+            help="The manifest prepare used: a file relative to the checkout root, or a "
+            "registry id (required unless --base-only). The plan must name the same one.",
+        ),
+    ] = None,
     github_repo: GitHubRepoOpt = None,
     summary: SummaryOpt = None,
     base_only: Annotated[
@@ -962,6 +970,8 @@ def publish(
             return
         if checkout is None:
             raise ConfigError("apimend publish needs --checkout (the base commit's checkout)")
+        if not manifest:
+            raise ConfigError("apimend publish needs --manifest (the manifest prepare used)")
         target = _github_target(github_repo)
         ctx = PublishContext(
             repo=target.repo,
@@ -971,6 +981,7 @@ def publish(
             workflow_run_attempt=attempt,
             working_directory=working_directory,
             config_path=config,
+            manifest_input=manifest,
             expected_base=expected_base,
         )
         result = asyncio.run(publish_plan(plan, target=target, ctx=ctx))

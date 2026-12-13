@@ -15,9 +15,10 @@ inputs:
     description: >
       Migration manifest for the API release: a YAML file path, or the id of a bundled
       registry manifest such as github/github-2026-03-10 (see `apimend registry list`).
-      Required for prepare and respond; publish takes none (it reads the manifest from the
-      plan's checkout).
-    required: false
+      Required for every command. Give publish the same value as prepare: it reads the
+      manifest from its own checkout of the run's commit (a path is relative to the
+      repository root) and refuses a plan that names another.
+    required: true
     default: ""
   spec:
     description: >
@@ -106,6 +107,7 @@ runs:
       env:
         APIMEND_PUBLISH_STEP: base
         INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_MANIFEST: ${{ inputs.manifest }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
     # A fresh checkout of the run's own commit, with no credentials kept: the only repo
@@ -134,6 +136,7 @@ runs:
         APIMEND_MODEL_ENV_FILE: ${{ runner.temp }}/apimend-model-env
         APIMEND_PUBLISH_STEP: send
         INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_MANIFEST: ${{ inputs.manifest }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
     - name: apimend prepare or respond

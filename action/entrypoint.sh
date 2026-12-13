@@ -21,29 +21,30 @@ esac
 plan_file="${RUNNER_TEMP:-}/apimend-plan.json"
 plan_dir_file="${RUNNER_TEMP:-}/apimend-plan/apimend-plan.json"
 
+if [[ -z "${INPUT_MANIFEST:-}" ]]; then
+  echo "apimend: the manifest input is required for $cmd" >&2
+  exit 2
+fi
+
 if [[ "$cmd" == "publish" ]]; then
   : "${RUNNER_TEMP:?apimend: RUNNER_TEMP is not set}"
-  # Publish reads the same working-directory and config inputs as prepare, each one argv
-  # element, so both jobs name the same checkout-relative paths. It takes no manifest,
-  # specs, interpreter or test environment: it runs no repo code.
+  # Publish reads the same working-directory, config and manifest inputs as prepare, each
+  # one argv element, so both jobs name the same checkout-relative paths; it refuses a
+  # plan that names others. It takes no specs, interpreter or test environment: it runs
+  # no repo code.
   args=(publish "$plan_dir_file" --working-directory "$INPUT_WORKING_DIRECTORY")
   if [[ -n "${INPUT_CONFIG:-}" ]]; then
     args+=(--config "$INPUT_CONFIG")
   fi
   case "${APIMEND_PUBLISH_STEP:-}" in
     base) args+=(--base-only) ;;
-    send) args+=(--checkout ".apimend-publish") ;;
+    send) args+=(--manifest "$INPUT_MANIFEST" --checkout ".apimend-publish") ;;
     *)
       echo "apimend: publish runs inside the Action only" >&2
       exit 2
       ;;
   esac
   exec uv run --locked --project "$GITHUB_ACTION_PATH" apimend "${args[@]}"
-fi
-
-if [[ -z "${INPUT_MANIFEST:-}" ]]; then
-  echo "apimend: the manifest input is required for $cmd" >&2
-  exit 2
 fi
 
 args=(

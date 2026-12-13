@@ -89,11 +89,12 @@ class PublishContext:
     """What publish trusts, from outside the plan.
 
     `strict` (the `apimend publish` CLI, always) adds re-checks 1 (the workflow run) and
-    2 (the base commit: `expected_base`, required, and ancestry). `working_directory`
-    and `config_path` are the publish job's own inputs: the plan must name the same
-    ones, and the config is read from these. The in-process path (`strict=False`) may
-    pass the `manifest` and `config` objects it already has; the manifest digest is
-    still compared. A strict context never carries them."""
+    2 (the base commit: `expected_base`, required, and ancestry). `working_directory`,
+    `config_path` and `manifest_input` are the publish job's own inputs: the plan must
+    name the same ones, and the config and manifest are read from these. A strict
+    context needs `manifest_input`. The in-process path (`strict=False`) may pass the
+    `manifest` and `config` objects it already has; the manifest digest is still
+    compared. A strict context never carries them."""
 
     repo: str
     checkout: Path  # git root, checked out at `base_sha`
@@ -102,6 +103,8 @@ class PublishContext:
     workflow_run_attempt: str | None
     working_directory: str  # relative to the checkout
     config_path: str | None  # relative to the checkout; None: find_config's lookup
+    # a registry id, or a file path relative to the checkout; None: the plan's (not strict)
+    manifest_input: str | None = None
     expected_base: str | None = None  # the commit this job checked out
     registry_dir: Path | None = None  # the bundled registry; None: the package's
     manifest: Manifest | None = None
@@ -273,11 +276,7 @@ def _load_inputs(plan: WritePlan, ctx: PublishContext) -> PublishInputs:
             f"plan refused (working directory): {_shown(plan.working_directory)} is not a "
             "directory of the checkout"
         )
-    manifest = (
-        ctx.manifest
-        if ctx.manifest is not None
-        else _load_manifest(plan.manifest_ref, checkout, prefix, ctx)
-    )
+    manifest = ctx.manifest if ctx.manifest is not None else _load_manifest(plan, ctx, prefix)
     digest = manifest_digest(manifest)
     if digest != plan.manifest_digest:
         raise PlanRefused(
@@ -331,26 +330,45 @@ def _inside(path: Path, checkout: Path, what: str, value: str) -> Path:
     return real
 
 
-def _load_manifest(ref: str, checkout: Path, prefix: str, ctx: PublishContext) -> Manifest:
-    """A file in the checkout wins (resolved from the working directory, as prepare's
-    `resolve_manifest` does), else a registry id of the bundled registry. A path may
-    climb out of the working directory, never out of the checkout."""
-    relative = _checkout_relative(posixpath.join(prefix, ref), "manifest path")
-    path = _inside(checkout / relative, checkout, "manifest path", ref)
-    if not path.is_file():
-        if path.exists():
-            raise PlanRefused(f"plan refused (manifest path): {_shown(ref)} is not a file")
-        ids = registry_ids(ctx.registry_dir)
-        if ref not in ids:
-            raise PlanRefused(
-                f"plan refused (manifest): no manifest file {_shown(ref)} in the checkout and "
-                "no registry manifest with that id"
-            )
-        path = ids[ref]
+def _load_manifest(plan: WritePlan, ctx: PublishContext, prefix: str) -> Manifest:
+    """The manifest this job's own input names, refused unless the plan's `manifest_ref`
+    names the same file. A strict context must have the input; without one (in-process
+    only) the plan's ref is loaded."""
+    checkout = ctx.checkout.resolve()
+    planned = _manifest_path(plan.manifest_ref, prefix, checkout, ctx, "manifest")
+    if ctx.manifest_input is None:
+        if ctx.strict:
+            raise PlanRefused("plan refused (manifest): this job has no manifest input")
+    elif _manifest_path(ctx.manifest_input, "", checkout, ctx, "manifest input") != planned:
+        raise PlanRefused(
+            f"plan refused (manifest): the plan says {_shown(plan.manifest_ref)}, this job's "
+            f"manifest input is {ctx.manifest_input!r}"
+        )
     try:
-        return load_manifest(path)
+        return load_manifest(planned)
     except ManifestError as exc:
         raise PlanRefused(f"plan refused (manifest): {exc}") from exc
+
+
+def _manifest_path(ref: str, base: str, checkout: Path, ctx: PublishContext, what: str) -> Path:
+    """The resolved file `ref` names. A file in the checkout wins (resolved from `base`,
+    relative to the checkout, as prepare's `resolve_manifest` resolves from its working
+    directory), else a registry id of the bundled registry. A path may climb out of
+    `base`, never out of the checkout."""
+    where = f"{what} path"
+    relative = _checkout_relative(posixpath.join(base, ref), where)
+    path = _inside(checkout / relative, checkout, where, ref)
+    if path.is_file():
+        return path
+    if path.exists():
+        raise PlanRefused(f"plan refused ({where}): {_shown(ref)} is not a file")
+    ids = registry_ids(ctx.registry_dir)
+    if ref not in ids:
+        raise PlanRefused(
+            f"plan refused ({what}): no manifest file {_shown(ref)} in the checkout and "
+            "no registry manifest with that id"
+        )
+    return _resolve(ids[ref], where, ref)
 
 
 def _load_config(config_path: str | None, checkout: Path, prefix: str) -> ApimendConfig:

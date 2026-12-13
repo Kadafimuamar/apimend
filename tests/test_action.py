@@ -39,7 +39,7 @@ def test_action_is_composite_with_required_inputs() -> None:
 
     assert action["runs"]["using"] == "composite"
     inputs = action["inputs"]
-    assert inputs["manifest"]["required"] is False  # publish takes none
+    assert inputs["manifest"]["required"] is True  # every command, publish included
     assert inputs["command"]["required"] is True
     for name in ("spec", "to-spec"):  # optional when the manifest pins its specs
         assert inputs[name]["required"] is False
@@ -160,7 +160,8 @@ def test_example_workflow_publish_job_runs_no_repo_code() -> None:
     assert steps[0]["with"]["command"] == "publish"
     assert "run" not in steps[0]
     assert "model-env" not in steps[0]["with"]
-    assert "manifest" not in steps[0]["with"]
+    prepare = _yaml(WORKFLOW)["jobs"]["prepare"]["steps"][-1]["with"]
+    assert steps[0]["with"]["manifest"] == prepare["manifest"]  # publish refuses another
 
 
 def _run_entrypoint(tmp_path: Path, **inputs: str) -> list[str]:
@@ -400,7 +401,7 @@ def test_entrypoint_builds_publish_argv(tmp_path: Path) -> None:
         tmp_path,
         INPUT_COMMAND="publish",
         APIMEND_PUBLISH_STEP="base",
-        INPUT_MANIFEST="",
+        INPUT_MANIFEST="ops/m.yaml",
         INPUT_SPEC="",
         INPUT_TO_SPEC="",
         INPUT_WORKING_DIRECTORY="svc dir",
@@ -412,6 +413,7 @@ def test_entrypoint_builds_publish_argv(tmp_path: Path) -> None:
         tmp_path,
         INPUT_COMMAND="publish",
         APIMEND_PUBLISH_STEP="send",
+        INPUT_MANIFEST="ops/m.yaml",
         INPUT_CONFIG="cfg/.apimend.yml",
         INPUT_WORKING_DIRECTORY="svc dir",
     )
@@ -422,6 +424,8 @@ def test_entrypoint_builds_publish_argv(tmp_path: Path) -> None:
         "svc dir",
         "--config",
         "cfg/.apimend.yml",
+        "--manifest",
+        "ops/m.yaml",
         "--checkout",
         ".apimend-publish",
     ]
@@ -444,12 +448,20 @@ def test_publish_refuses_to_run_outside_the_action_steps(tmp_path: Path) -> None
         "GITHUB_ACTION_PATH": str(ROOT),
         "RUNNER_TEMP": "/rt",
         "INPUT_COMMAND": "publish",
+        "INPUT_MANIFEST": "ops/m.yaml",
         "INPUT_WORKING_DIRECTORY": ".",
     }
     result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
 
     assert result.returncode == 2
     assert "apimend: publish runs inside the Action only" in result.stderr
+
+    unnamed = asyncio.run(
+        run_command([str(ENTRYPOINT)], cwd=tmp_path, env={**env, "INPUT_MANIFEST": ""})
+    )
+
+    assert unnamed.returncode == 2
+    assert "apimend: the manifest input is required for publish" in unnamed.stderr
 
 
 _EXPRESSION = re.compile(r"\$\{\{\s*(runner\.temp|inputs\.[A-Za-z0-9_-]+)\s*\}\}")
@@ -493,7 +505,12 @@ def test_publish_argvs_from_the_entrypoint_parse_in_the_real_cli(
         "notes": [],
     }
     (runner_temp / "apimend-plan" / "apimend-plan.json").write_text(json.dumps(plan))
-    inputs = {"command": "publish", "config": "", "working-directory": "."}
+    inputs = {
+        "command": "publish",
+        "manifest": "acmepay/acmepay-2026-11-01",
+        "config": "",
+        "working-directory": ".",
+    }
     # The runner's own variables, which the entrypoint passes through untouched.
     runner_env: dict[str, str | None] = {
         "GITHUB_REPOSITORY": "acme/shop",
@@ -531,6 +548,8 @@ def test_publish_argvs_from_the_entrypoint_parse_in_the_real_cli(
     assert send.exit_code != 2, send.stderr
     assert "Missing option" not in send.stderr
     assert "needs --checkout" not in send.stderr
+    assert "needs --manifest" not in send.stderr
+    assert send_argv[send_argv.index("--manifest") + 1] == "acmepay/acmepay-2026-11-01"
 
 
 def test_publish_writes_the_token_file_only_right_before_the_send_step() -> None:

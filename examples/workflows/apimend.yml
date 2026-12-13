@@ -63,8 +63,10 @@ jobs:
       pull-requests: write
       issues: write
     steps:
-      # Give publish the same working-directory and config inputs as prepare, if you set any.
-      # Both are relative to the repository root (checked out at the workspace root).
+      # Give publish the same manifest as prepare, and the same working-directory and config
+      # inputs if you set any. Paths are relative to the repository root (checked out at the
+      # workspace root). Publish refuses a plan that names a different manifest.
       - uses: manohosnyy/apimend@v0.1.0
         with:
           command: publish
+          manifest: apimend/acmepay-2026-11-01.yaml

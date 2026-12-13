@@ -641,6 +641,12 @@ def test_publish_needs_checkout_unless_base_only(tmp_path: Path, traffic: FakeGi
     assert "apimend publish needs --checkout (the base commit's checkout)" in send.stderr
     assert traffic.calls == []
 
+    unnamed = _publish(plan, tmp_path, _publish_env())
+
+    assert unnamed.exit_code == 1
+    assert "apimend publish needs --manifest (the manifest prepare used)" in unnamed.stderr
+    assert traffic.calls == []
+
 
 def _three_prs(text: str) -> str:
     data = json.loads(text)

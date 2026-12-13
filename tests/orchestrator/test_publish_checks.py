@@ -112,6 +112,7 @@ def _ctx(checkout: Path, *, strict: bool = True, **overrides: Any) -> PublishCon
         "workflow_run_attempt": "1",
         "working_directory": ".",
         "config_path": None,
+        "manifest_input": MANIFEST_ID,
         "expected_base": BASE,
         "registry_dir": None,
     }
@@ -215,10 +216,32 @@ def test_check_plan_loads_a_manifest_path_from_the_working_directory(tmp_path: P
     (tmp_path / "svc" / "ops").mkdir(parents=True)
     shutil.copy(MANIFEST_FILE, tmp_path / "svc" / "ops" / "m.yaml")
     plan = _plan(manifest_ref="ops/m.yaml", working_directory="svc")
-    inputs = _check(plan, _ctx(tmp_path, working_directory="svc"), _fake())
+    ctx = _ctx(tmp_path, working_directory="svc", manifest_input="svc/ops/m.yaml")
+    inputs = _check(plan, ctx, _fake())
     assert inputs.manifest == MANIFEST
     assert inputs.repo_dir == (tmp_path / "svc").resolve()
     assert inputs.prefix == "svc"
+
+
+def test_check_plan_refuses_a_manifest_other_than_the_jobs_input(tmp_path: Path) -> None:
+    """Publish loads the manifest its own input names. A plan naming another one, even
+    a real manifest in the checkout or the registry, is refused."""
+    shutil.copy(MANIFEST_FILE, tmp_path / "m.yaml")
+    plan = _plan(manifest_ref="m.yaml")
+    assert _check(plan, _ctx(tmp_path, manifest_input="m.yaml"), _fake()).manifest == MANIFEST
+    assert _check(plan, _ctx(tmp_path, manifest_input="./m.yaml"), _fake()).manifest == MANIFEST
+
+    message = _refused(plan, _ctx(tmp_path), _fake(), "manifest")  # the job names the id
+    assert repr(MANIFEST_ID) in message
+    _refused(_plan(), _ctx(tmp_path, manifest_input="m.yaml"), _fake(), "manifest")
+    _refused(_plan(), _ctx(tmp_path, manifest_input="acmepay/nope"), _fake(), "manifest input")
+
+
+def test_check_plan_needs_the_jobs_manifest_input_when_strict(tmp_path: Path) -> None:
+    message = _refused(_plan(), _ctx(tmp_path, manifest_input=None), _fake(), "manifest")
+    assert "no manifest input" in message
+    lax = _ctx(tmp_path, strict=False, manifest_input=None)
+    assert _check(_plan(), lax, _fake(None)).manifest == MANIFEST
 
 
 @pytest.mark.parametrize("kind", ["parent", "absolute", "symlink"])
@@ -452,7 +475,7 @@ def test_check_plan_accepts_a_manifest_above_the_working_directory(tmp_path: Pat
     (tmp_path / "manifests").mkdir()
     shutil.copy(MANIFEST_FILE, tmp_path / "manifests" / "m.yaml")
     plan = _plan(manifest_ref="../manifests/m.yaml", working_directory="svc")
-    ctx = _ctx(tmp_path, working_directory="svc")
+    ctx = _ctx(tmp_path, working_directory="svc", manifest_input="manifests/m.yaml")
     assert _check(plan, ctx, _fake()).manifest == MANIFEST
 
 
