@@ -7,7 +7,7 @@ set -euo pipefail
 cmd="${INPUT_COMMAND:-}"
 case "$cmd" in
   prepare | publish | respond) ;;
-  run)
+  run | "")
     echo "apimend: the Action now runs as two jobs (prepare, publish); see examples/workflows/apimend.yml" >&2
     exit 2
     ;;
@@ -52,6 +52,11 @@ args=(
 )
 if [[ "$cmd" == "prepare" ]]; then
   : "${RUNNER_TEMP:?apimend: RUNNER_TEMP is not set}"
+  # Publish reads working-directory relative to its own checkout at the workspace root.
+  if [[ "$INPUT_WORKING_DIRECTORY" == /* ]]; then
+    echo "apimend: apimend prepare in the Action needs the repository checked out at the workspace root, with working-directory and config relative to it" >&2
+    exit 2
+  fi
   args+=(--plan-out "$plan_file")
 fi
 # Empty spec inputs: apimend fetches the specs the manifest pins.

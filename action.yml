@@ -136,7 +136,7 @@ runs:
         INPUT_COMMAND: ${{ inputs.command }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
-    - name: apimend run
+    - name: apimend prepare or respond
       if: inputs.command != 'publish'
       shell: bash
       # Inputs reach the script only as environment variables, never interpolated into it.

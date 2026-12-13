@@ -468,6 +468,65 @@ def test_prepare_refuses_a_head_that_is_not_the_default_tip(
     assert fake.writes == []
 
 
+WORKSPACE_ROOT = (
+    "apimend prepare in the Action needs the repository checked out at the workspace root, "
+    "with working-directory and config relative to it"
+)
+
+
+@pytest.mark.parametrize("case", ["absolute-config", "other-top-level"])
+def test_prepare_in_actions_refuses_paths_publish_would_read_differently(
+    sample_git_repo: Path,
+    remote: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """Publish takes working-directory and config relative to its own checkout at the
+    workspace root; prepare refuses, before any GitHub request, what it would read
+    differently."""
+    fake = FakeGitHub()
+    fake.refs["main"] = _head(sample_git_repo)
+    monkeypatch.setattr(cli, "_github_transport", lambda: fake.transport)
+    (sample_git_repo / ".apimend.yml").write_text("autonomy: draft_pr\n")
+    workspace, extra = sample_git_repo, ["--config", ".apimend.yml"]
+    if case == "absolute-config":
+        extra = ["--config", str(sample_git_repo / ".apimend.yml")]
+    else:
+        workspace = tmp_path  # `actions/checkout path: repo` with working-directory: repo
+    monkeypatch.chdir(sample_git_repo)
+    plan_path = tmp_path / "plan.json"
+    env = {**_prepare_env(remote), "GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": str(workspace)}
+
+    result = _prepare(Path("."), env, plan_path, *extra)
+
+    assert result.exit_code == 1
+    assert WORKSPACE_ROOT in result.stderr
+    assert fake.calls == []
+    assert not plan_path.exists()
+
+
+def test_prepare_in_actions_at_the_workspace_root_gets_past_the_check(
+    sample_git_repo: Path, remote: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGitHub()
+    fake.refs["main"] = "0" * 40  # stops prepare at the next check, the default tip
+    monkeypatch.setattr(cli, "_github_transport", lambda: fake.transport)
+    (sample_git_repo / ".apimend.yml").write_text("autonomy: draft_pr\n")
+    monkeypatch.chdir(sample_git_repo)
+    env = {
+        **_prepare_env(remote),
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_WORKSPACE": str(sample_git_repo),
+    }
+
+    result = _prepare(Path("."), env, tmp_path / "plan.json", "--config", ".apimend.yml")
+
+    assert result.exit_code == 1
+    assert WORKSPACE_ROOT not in result.stderr
+    assert "default branch's latest commit" in result.stderr
+
+
 def _plan_text(tmp_path: Path) -> str:
     return json.dumps(
         {

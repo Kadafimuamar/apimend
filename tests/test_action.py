@@ -21,6 +21,8 @@ from apimend.tools.sandbox import run_command
 ROOT = Path(__file__).resolve().parents[1]
 ACTION = ROOT / "action.yml"
 ENTRYPOINT = ROOT / "action" / "entrypoint.sh"
+# The step that runs prepare and respond (publish has its own steps).
+MAIN_STEP = "apimend prepare or respond"
 WORKFLOW = ROOT / "examples/workflows/apimend.yml"
 RESPOND_WORKFLOW = ROOT / "examples/workflows/apimend-respond.yml"
 
@@ -53,7 +55,7 @@ def test_action_run_scripts_never_interpolate_inputs() -> None:
     assert run_steps
     for step in run_steps:
         assert "${{" not in step["run"], step["run"]
-    main = next(s for s in run_steps if s.get("name") == "apimend run")
+    main = next(s for s in run_steps if s.get("name") == MAIN_STEP)
     assert main["env"]["INPUT_MANIFEST"] == "${{ inputs.manifest }}"
 
 
@@ -61,7 +63,7 @@ def test_token_reaches_apimend_only_through_a_file_it_deletes() -> None:
     steps = _yaml(ACTION)["runs"]["steps"]
     names = [s.get("name") for s in steps]
     stash = steps[names.index("Hand the token to apimend")]
-    main = steps[names.index("apimend run")]
+    main = steps[names.index(MAIN_STEP)]
     cleanup = steps[names.index("Remove the token file")]
 
     assert stash["env"] == {"APIMEND_TOKEN": "${{ inputs.github-token }}"}
@@ -83,7 +85,7 @@ def test_model_keys_reach_apimend_only_through_a_file_it_deletes() -> None:
     steps = action["runs"]["steps"]
     names = [s.get("name") for s in steps]
     stash = steps[names.index("Hand the model keys to apimend")]
-    main = steps[names.index("apimend run")]
+    main = steps[names.index(MAIN_STEP)]
     cleanup = steps[names.index("Remove the token file")]
 
     assert stash["env"] == {"APIMEND_MODEL_ENV": "${{ inputs.model-env }}"}
@@ -319,10 +321,11 @@ def test_entrypoint_respond_builds_args(tmp_path: Path) -> None:
     ]
 
 
-def test_action_refuses_the_run_command(tmp_path: Path) -> None:
+@pytest.mark.parametrize("command", ["run", ""], ids=["run", "empty"])
+def test_action_refuses_the_run_command(tmp_path: Path, command: str) -> None:
     env = {
         "GITHUB_ACTION_PATH": str(ROOT),
-        "INPUT_COMMAND": "run",
+        "INPUT_COMMAND": command,
         "INPUT_MANIFEST": "m",
         "INPUT_WORKING_DIRECTORY": ".",
     }
@@ -333,6 +336,25 @@ def test_action_refuses_the_run_command(tmp_path: Path) -> None:
         "the Action now runs as two jobs (prepare, publish); see examples/workflows/apimend.yml"
         in result.stderr
     )
+
+
+def test_entrypoint_refuses_an_absolute_working_directory_for_prepare(tmp_path: Path) -> None:
+    """Publish reads working-directory relative to its checkout at the workspace root:
+    prepare refuses an absolute one before any work."""
+    env = {
+        "GITHUB_ACTION_PATH": str(ROOT),
+        "RUNNER_TEMP": "/rt",
+        "INPUT_COMMAND": "prepare",
+        "INPUT_MANIFEST": "m",
+        "INPUT_WORKING_DIRECTORY": str(tmp_path),
+    }
+    result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
+
+    assert result.returncode == 2
+    assert (
+        "apimend prepare in the Action needs the repository checked out at the workspace "
+        "root, with working-directory and config relative to it"
+    ) in result.stderr
 
 
 @pytest.mark.parametrize("command", ["prepare", "respond"])
@@ -520,14 +542,14 @@ def test_publish_writes_the_token_file_only_right_before_the_send_step() -> None
 
     # Prepare and respond: the token file is written first, as before.
     assert general["if"] == "inputs.command != 'publish'"
-    assert names.index("Hand the token to apimend") < names.index("apimend run")
+    assert names.index("Hand the token to apimend") < names.index(MAIN_STEP)
     # Publish: written by the step just before the send step, and given to nothing else.
     assert names.index("Hand the token to apimend publish") == send - 1
     assert stash["if"] == "inputs.command == 'publish'"
     assert stash["env"] == {"APIMEND_TOKEN": "${{ inputs.github-token }}"}
     assert "umask 077" in stash["run"]
     holders = [s.get("name") for s in steps if "APIMEND_GITHUB_TOKEN_FILE" in s.get("env", {})]
-    assert holders == ["apimend publish", "apimend run"]
+    assert holders == ["apimend publish", MAIN_STEP]
 
 
 def test_prepare_uploads_the_plan_and_publish_downloads_it() -> None:
@@ -597,7 +619,7 @@ def test_entrypoint_rejects_unknown_command(tmp_path: Path) -> None:
 
 def test_action_has_command_input_passed_as_env() -> None:
     action = _yaml(ACTION)
-    main = next(s for s in action["runs"]["steps"] if s.get("name") == "apimend run")
+    main = next(s for s in action["runs"]["steps"] if s.get("name") == MAIN_STEP)
 
     assert "default" not in action["inputs"]["command"]
     assert main["env"]["INPUT_COMMAND"] == "${{ inputs.command }}"
@@ -645,13 +667,13 @@ def test_action_metadata_meets_marketplace_rules() -> None:
 
 
 def test_action_runs_the_entrypoint_from_its_own_path() -> None:
-    main = next(s for s in _yaml(ACTION)["runs"]["steps"] if s.get("name") == "apimend run")
+    main = next(s for s in _yaml(ACTION)["runs"]["steps"] if s.get("name") == MAIN_STEP)
 
     assert main["run"] == '"$GITHUB_ACTION_PATH/action/entrypoint.sh"'
 
 
 def test_action_entrypoint_target_exists_and_is_executable() -> None:
-    main = next(s for s in _yaml(ACTION)["runs"]["steps"] if s.get("name") == "apimend run")
+    main = next(s for s in _yaml(ACTION)["runs"]["steps"] if s.get("name") == MAIN_STEP)
     prefix = '"$GITHUB_ACTION_PATH/'
     assert main["run"].startswith(prefix)
     assert main["run"].endswith('"')

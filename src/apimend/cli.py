@@ -758,6 +758,29 @@ async def _require_default_tip(target: GitHubTarget, head: str) -> None:
         )
 
 
+_WORKSPACE_ROOT = (
+    "apimend prepare in the Action needs the repository checked out at the workspace root, "
+    "with working-directory and config relative to it"
+)
+
+
+def _require_workspace_root(config: Path | None, top: Path) -> None:
+    """In GitHub Actions, refuse (before any work) unless the checkout is the workspace
+    and the config path is relative: publish takes the same working-directory and config
+    inputs relative to its own checkout of the run's commit, so prepare must mean the
+    same paths by them. (The entrypoint refuses an absolute working-directory: the repo
+    argument arrives here resolved.)"""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    workspace = os.environ.get("GITHUB_WORKSPACE", "")
+    if (
+        not workspace
+        or Path(workspace).resolve() != top
+        or (config is not None and config.is_absolute())
+    ):
+        raise ConfigError(_WORKSPACE_ROOT)
+
+
 def _write_plan(plan: WritePlan, path: Path) -> None:
     """The plan as JSON, mode 0600, replacing any file there."""
     try:
@@ -802,14 +825,16 @@ def prepare(
     branch's latest commit. Nothing is opened, pushed or written to GitHub.
     """
     with _user_errors():
+        # The token and model-key files are read (and deleted) first, as in `run`.
         model_env = _load_model_env()
         target = _github_target(github_repo)
         test_env = _passed_env(pass_env, model_env)
+        top, working_directory = asyncio.run(checkout_location(repo))
+        _require_workspace_root(config, top)
         manifest_path = resolve_manifest(manifest)
         manifest_doc = load_manifest(manifest_path)
         from_document = _spec_document(manifest_doc, spec, "from")
         to_document = _spec_document(manifest_doc, to_spec, "to")
-        top, working_directory = asyncio.run(checkout_location(repo))
         head = asyncio.run(sandbox.resolve_commit(top, "HEAD"))
         asyncio.run(_require_default_tip(target, head))
         config_path = None if config is None else _inside_top_level(config, top, "config")
