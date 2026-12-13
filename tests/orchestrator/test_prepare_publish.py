@@ -692,6 +692,46 @@ def test_publish_refuses_a_body_without_exactly_one_metadata_block(
     assert _git(sample_git_repo, "branch", "--list", "apimend/*") == ""
 
 
+@pytest.mark.parametrize("marker", [github_tools.DIGEST_PREFIX, github_tools.REPLY_PREFIX])
+def test_publish_refuses_a_pr_body_with_another_apimend_marker(
+    sample_git_repo: Path, sample_python: Path, remote: Path, marker: str
+) -> None:
+    """Later runs find the digest issue and skip their own replies by these markers, so
+    a planned body may carry none of them besides its one metadata block."""
+    fake = FakeGitHub()
+    prepared = _prepare(sample_git_repo, sample_python, fake, remote)
+    [pr] = prepared.plan.pull_requests
+    plan = _with_pr(prepared.plan, body=pr.body + f"\n{marker} -->\n")
+
+    with pytest.raises(PlanRefused, match=r"plan refused \(metadata\): .*marker"):
+        _publish(plan, fake, remote, _ctx(sample_git_repo, plan))
+
+    assert fake.writes == []
+    assert _remote_refs(remote) == ""
+
+
+@pytest.mark.parametrize("case", ["digest marker", "reply marker", "digest title"])
+def test_publish_refuses_an_issue_that_could_pass_for_the_digest(
+    sample_git_repo: Path, sample_python: Path, remote: Path, case: str
+) -> None:
+    fake = FakeGitHub()
+    config = ApimendConfig(autonomy="issue")
+    prepared = _prepare(sample_git_repo, sample_python, fake, remote, config=config)
+    [issue] = prepared.plan.issues
+    updates: dict[str, dict[str, str]] = {
+        "digest marker": {"body": issue.body + f"\n{github_tools.DIGEST_PREFIX}{{}} -->\n"},
+        "reply marker": {"body": issue.body + f"\n{github_tools.REPLY_MARKER}\n"},
+        "digest title": {"title": github_tools.DIGEST_TITLE},
+    }
+    tampered = issue.model_copy(update=updates[case])
+    plan = prepared.plan.model_copy(update={"issues": [tampered]})
+
+    with pytest.raises(PlanRefused, match=r"plan refused \(metadata\): "):
+        _publish(plan, fake, remote, _ctx(sample_git_repo, plan, config=config))
+
+    assert fake.writes == []
+
+
 # --- fix round 1: adoption and the feature/migration split --------------------------
 
 

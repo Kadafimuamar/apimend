@@ -64,7 +64,10 @@ from apimend.registry.loader import load_manifest, registry_ids
 from apimend.registry.schema import Manifest
 from apimend.tools import sandbox, secret_guard
 from apimend.tools.github import (
+    DIGEST_PREFIX,
+    DIGEST_TITLE,
     META_PREFIX,
+    REPLY_PREFIX,
     CreatedItem,
     GitHubClient,
     check_repo_name,
@@ -465,6 +468,7 @@ async def publish_plan(
             draft = planned_draft(pr, inputs.manifest, autonomy)
             body, meta = _trusted_body(
                 pr.body,
+                title=pr.title,
                 plan=plan,
                 manifest=inputs.manifest,
                 change_ids=pr.change_ids,
@@ -475,6 +479,7 @@ async def publish_plan(
         issues = [
             _trusted_body(
                 issue.body,
+                title=issue.title,
                 plan=plan,
                 manifest=inputs.manifest,
                 change_ids=issue.change_ids,
@@ -671,6 +676,7 @@ class _ReadyPR:
 def _trusted_body(
     body: str,
     *,
+    title: str,
     plan: WritePlan,
     manifest: Manifest,
     change_ids: list[str],
@@ -681,11 +687,19 @@ def _trusted_body(
     values: the checked change ids, the loaded manifest's release and change digests,
     the checked branch, the action publish takes, and no outcome. Memory and later
     runs' dedup read this block, so nothing in it comes from the plan's text. A body
-    with no well-formed block, or more than one, is refused."""
+    with no well-formed block, or more than one, is refused. So is one carrying the
+    digest or reply marker, or titled like the digest issue: later runs pick the digest
+    issue and skip apimend's own replies by those, never by who wrote the item."""
     if body.count(META_PREFIX) != 1 or parse_meta(body) is None:
         raise PlanRefused(
             "plan refused (metadata): a PR or issue body needs exactly one apimend metadata block"
         )
+    if DIGEST_PREFIX in body or REPLY_PREFIX in body:
+        raise PlanRefused(
+            "plan refused (metadata): a PR or issue body carries the digest or reply marker"
+        )
+    if title == DIGEST_TITLE:
+        raise PlanRefused("plan refused (metadata): a PR or issue has the digest issue's title")
     changes = {change.id: change for change in manifest.changes}
     meta = PRMeta(
         release=manifest.release.id,
