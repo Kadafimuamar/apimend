@@ -316,10 +316,15 @@ def _checkout_relative(value: str, what: str) -> str:
 
 
 def _resolve(path: Path, what: str, value: str) -> Path:
+    """`path` with every symlink followed. A symlink loop is refused on every Python:
+    up to 3.12 `resolve` raises, from 3.13 it returns a path that is still a link."""
     try:
-        return path.resolve()
+        real = path.resolve()
     except (OSError, ValueError, RuntimeError) as exc:  # a NUL byte, a symlink loop
         raise PlanRefused(f"plan refused ({what}): {_shown(value)} cannot be resolved") from exc
+    if real.is_symlink():
+        raise PlanRefused(f"plan refused ({what}): {_shown(value)} cannot be resolved")
+    return real
 
 
 def _inside(path: Path, checkout: Path, what: str, value: str) -> Path:
