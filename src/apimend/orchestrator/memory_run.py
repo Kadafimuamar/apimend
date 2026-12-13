@@ -97,8 +97,10 @@ async def plan_outcomes(
 ) -> tuple[RepoMemory, list[OutcomePatch]]:
     """What `record_outcomes` would write, without writing: a patch stripping the outcome
     of each reopened PR, then one per closed PR without an outcome (learned from its
-    comments), at most ten. Returns the memory with the planned outcomes recorded, and the
-    patches. Makes no write request."""
+    comments), at most ten. Learned text that `apply_outcome_patches` would refuse (the
+    memory text filter, the free-text rules) is dropped here with a note, so publish and
+    `run_github` apply what is planned. Returns the memory with the planned outcomes
+    recorded, and the patches. Makes no write request."""
     items = {t.number: t for t in tracked}
     patches = [
         OutcomePatch(number=t.number, outcome=None)
@@ -174,12 +176,35 @@ def _refusal(patch: OutcomePatch, item: TrackedItem | None) -> str | None:
     texts = [(outcome.reason, REASON_LIMIT, "reason")] if outcome.reason is not None else []
     texts += [(rule, RULE_LIMIT, "rule") for rule in outcome.rules]
     for text, limit, label in texts:
-        if clean_text(text, limit=limit) != text:
-            return f"{label} text failed the memory text filter"
-        problem = free_text_problem(text)
+        problem = _text_problem(text, limit)
         if problem is not None:
             return f"{label} text {problem}"
     return None
+
+
+def _text_problem(text: str, limit: int) -> str | None:
+    """Why publish refuses `text` as learned text, or None: it must pass the memory text
+    filter unchanged, and the manifest free-text rules (no URLs, @-mentions, ...)."""
+    if clean_text(text, limit=limit) != text:
+        return "failed the memory text filter"
+    return free_text_problem(text)
+
+
+def _publishable(outcome: Outcome) -> tuple[Outcome, int]:
+    """`outcome` without the learned reason or rules publish would refuse
+    (`_text_problem`), and how many were dropped. Planning drops them, as the learner
+    drops what looks like code or secrets, so an honest outcome is never refused in
+    publish and left pending for every later run to re-learn."""
+    reason = outcome.reason
+    dropped = 0
+    if reason is not None and _text_problem(reason, REASON_LIMIT) is not None:
+        reason = None
+        dropped += 1
+    rules = [rule for rule in outcome.rules if _text_problem(rule, RULE_LIMIT) is None]
+    dropped += len(outcome.rules) - len(rules)
+    if not dropped:
+        return outcome, 0
+    return outcome.model_copy(update={"reason": reason, "rules": rules}), dropped
 
 
 async def _writer_comments(gh: GitHubClient, number: int) -> tuple[list[ReviewComment], set[str]]:
@@ -254,10 +279,16 @@ async def _outcome(
     except AgentError as exc:
         notes.append(f"memory: could not learn from #{record.number} ({exc})")
         return unlearned, learner
+    outcome, refused = _publishable(outcome)
     if dropped:
         notes.append(
             f"memory: dropped {dropped} learned item(s) from #{record.number} "
             "that looked like code or secrets"
+        )
+    if refused:
+        notes.append(
+            f"memory: dropped {refused} learned item(s) from #{record.number} "
+            "that failed the memory text rules"
         )
     return outcome, learner
 

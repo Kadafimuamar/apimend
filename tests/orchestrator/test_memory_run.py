@@ -461,6 +461,37 @@ def test_plan_outcomes_makes_no_write_request() -> None:
     assert next(p.outcome for p in patches if p.number == 2) is None
 
 
+def test_plan_outcomes_drops_learned_text_publish_would_refuse() -> None:
+    """An honest rule with an @-mention passes the learner's scrubber but not publish's
+    free-text rules: planning drops it, so the patch applies and the PR is not left
+    pending for every later run to re-learn and be refused again."""
+    fake = FakeGitHub()
+    _add_pr(fake)
+    fake.add_comment(1, "Ask @alice before changing the auth helpers.", author="alice")
+    learner = _learner(
+        {
+            "reason": "Ask @alice first",
+            "rules": ["Ask @alice before changing the auth helpers", "Keep it small"],
+        }
+    )
+
+    _, patches, notes = _plan(fake, learner)
+
+    [patch] = patches
+    assert patch.outcome == Outcome(
+        status="closed", reason=None, rules=["Keep it small"], learned=True
+    )
+    assert notes == ["memory: dropped 2 learned item(s) from #1 that failed the memory text rules"]
+
+    memory, changed, applied_notes = _apply(fake, patches)
+
+    assert (changed, applied_notes) == ({1}, [])
+    assert _body_outcome(fake, 1) == patch.outcome
+    assert memory.items["1"].outcome == patch.outcome
+    _, again, _ = _plan(fake, learner)
+    assert again == []  # recorded: no longer pending
+
+
 def test_apply_outcome_patches_writes_a_valid_patch() -> None:
     fake = FakeGitHub()
     _add_pr(fake)
