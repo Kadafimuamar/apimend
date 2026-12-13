@@ -425,22 +425,29 @@ def digest_entries(
             text = _line(f"{site.file}:{site.line}", DIGEST_SITE_LIMIT)
             if text not in sites:
                 sites.append(text)
-        adoption = change.adoption
-        entries.append(
-            DigestEntry(
-                change_id=change.id,
-                provider=manifest.provider.id,
-                release=manifest.release.id,
-                published=manifest.release.published.isoformat(),
-                change_digest=change_digest(change),
-                summary=_line(change.summary, DIGEST_TEXT_LIMIT),
-                benefit=_line(_benefit(change), DIGEST_TEXT_LIMIT),
-                suggest_when=_line(adoption.suggest_when, DIGEST_TEXT_LIMIT) if adoption else "",
-                sites=sites[:MAX_DIGEST_SITES],
-                first_seen_run=run_id,
-            )
-        )
+        entries.append(digest_entry(change, manifest, sites[:MAX_DIGEST_SITES], run_id))
     return entries
+
+
+def digest_entry(
+    change: Change, manifest: Manifest, sites: Sequence[str], first_seen_run: str
+) -> DigestEntry:
+    """`change`'s digest entry: everything but `sites` and `first_seen_run` comes from the
+    manifest. Publish rebuilds each planned entry through this, from the manifest it
+    loaded, trusting only those two fields of the plan."""
+    adoption = change.adoption
+    return DigestEntry(
+        change_id=change.id,
+        provider=manifest.provider.id,
+        release=manifest.release.id,
+        published=manifest.release.published.isoformat(),
+        change_digest=change_digest(change),
+        summary=_line(change.summary, DIGEST_TEXT_LIMIT),
+        benefit=_line(_benefit(change), DIGEST_TEXT_LIMIT),
+        suggest_when=_line(adoption.suggest_when, DIGEST_TEXT_LIMIT) if adoption else "",
+        sites=list(sites),
+        first_seen_run=first_seen_run,
+    )
 
 
 def opportunities_for(

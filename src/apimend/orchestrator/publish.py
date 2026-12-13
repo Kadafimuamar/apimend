@@ -19,6 +19,7 @@ import hashlib
 import json
 import posixpath
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Literal
@@ -40,10 +41,17 @@ from apimend.memory.store import MemoryStore
 from apimend.memory.sync import with_digest_issue, with_item
 from apimend.models import Delivery, RepoMemory, RunState
 from apimend.models.delivery import Autonomy
-from apimend.models.memory import DigestIssue, DigestState, ItemRecord, PRMeta, TrackedItem
-from apimend.models.write_plan import PlannedPullRequest, WritePlan
+from apimend.models.memory import (
+    DigestEntry,
+    DigestIssue,
+    DigestState,
+    ItemRecord,
+    PRMeta,
+    TrackedItem,
+)
+from apimend.models.write_plan import PlannedDigest, PlannedPullRequest, WritePlan
 from apimend.orchestrator import policy
-from apimend.orchestrator.features import is_migration, publish_digest
+from apimend.orchestrator.features import digest_entry, is_migration, publish_digest
 from apimend.orchestrator.memory_run import (
     apply_outcome_patches,
     load_memory,
@@ -393,6 +401,18 @@ def _check_change_ids(plan: WritePlan, manifest: Manifest) -> None:
     if unknown:
         shown = ", ".join(_shown(cid) for cid in unknown[:5])
         raise PlanRefused(f"plan refused (change ids): not changes of the manifest: {shown}")
+    delivered = Counter(
+        [
+            *(cid for pr in plan.pull_requests for cid in pr.change_ids),
+            *(cid for issue in plan.issues for cid in issue.change_ids),
+        ]
+    )
+    twice = sorted(cid for cid, count in delivered.items() if count > 1)
+    if twice:
+        shown = ", ".join(_shown(cid) for cid in twice[:5])
+        raise PlanRefused(
+            f"plan refused (change ids): delivered more than once (one PR or issue each): {shown}"
+        )
     for pr in plan.pull_requests:
         if not pr.change_ids:
             raise PlanRefused(f"plan refused (change ids): the PR on {_shown(pr.branch)} has none")
@@ -416,9 +436,10 @@ async def publish_plan(
     """Re-check `plan`, then write it.
 
     Before any write: `check_plan` (in strict mode it reads GitHub first: the default
-    branch and the compare), `_check_writes`, each PR's commit from its diff and the
-    secret guard on it, and each PR's and issue's metadata block rebuilt from trusted
-    values (`_trusted_body`); then each PR's local branch is created. Every refusal is a
+    branch and the compare), `_check_writes`, the digest entries rebuilt from the
+    manifest (`_trusted_digest`), each PR's commit from its diff and the secret guard on
+    it, and each PR's and issue's metadata block rebuilt from trusted values
+    (`_trusted_body`); then each PR's local branch is created. Every refusal is a
     `PlanRefused`, and every local failure comes before the first GitHub write.
 
     Then the writes, in a single run's order: outcome patches, the migration PR (push
@@ -435,6 +456,7 @@ async def publish_plan(
     ) as gh:
         inputs = await check_plan(plan, ctx, gh)
         _check_writes(plan, inputs)
+        planned_digest = _trusted_digest(plan.digest, inputs.manifest)
         checkout = ctx.checkout.resolve()
         autonomy = inputs.config.autonomy
         ready: list[_ReadyPR] = []
@@ -513,16 +535,18 @@ async def publish_plan(
             changed.add(created.number)
         stored: DigestState | None = None
         digest: DigestIssue | None = None
-        if plan.digest is not None and inputs.config.adoption != "off":
-            fallback = plan.digest.fallback_entries
-            entries = fallback if feature_failed and fallback is not None else plan.digest.entries
+        if planned_digest is not None and inputs.config.adoption != "off":
+            fallback = planned_digest.fallback_entries
+            entries = (
+                fallback if feature_failed and fallback is not None else planned_digest.entries
+            )
             stored, digest = await publish_digest(
                 gh,
                 digest_issue,
                 memory,
                 entries,
                 release=plan.release_id,
-                released=set(plan.digest.released),
+                released=set(planned_digest.released),
                 notes=notes,
             )
             if stored is not None:
@@ -549,8 +573,10 @@ def _check_writes(plan: WritePlan, inputs: PublishInputs) -> None:
     """The plan was made under the config publish loaded, and writes only what that
     config allows: nothing under `autonomy: report`, and nothing without the memory
     save that records it. At most one PR of each kind, on its kind's branch; every
-    issue names a change, every digest entry is a change of the manifest, and every PR
-    and issue body carries the metadata memory records it by."""
+    issue names a change; a feature PR only under `adoption: pr`; the migration/feature
+    split holds; and every change id the digest lists is a change of the manifest.
+    (Each body's metadata block is rebuilt later, by `_trusted_body`; each digest
+    entry, by `_trusted_digest`.)"""
     config = inputs.config
     if plan.autonomy != config.autonomy:
         raise PlanRefused(
@@ -605,6 +631,29 @@ def _check_writes(plan: WritePlan, inputs: PublishInputs) -> None:
         ]
         if not set(listed) <= known:
             raise PlanRefused("plan refused (change ids): the digest lists other changes")
+
+
+def _trusted_digest(planned: PlannedDigest | None, manifest: Manifest) -> PlannedDigest | None:
+    """`planned` with each entry (and fallback entry) rebuilt from the loaded manifest by
+    `features.digest_entry`: provider, release, published date, change digest, summary,
+    benefit and suggest-when come from the change; only `sites` and `first_seen_run` are
+    the plan's. `_check_writes` already refused a change id the manifest lacks."""
+    if planned is None:
+        return None
+    changes = {change.id: change for change in manifest.changes}
+
+    def rebuilt(entries: list[DigestEntry]) -> list[DigestEntry]:
+        return [
+            digest_entry(changes[e.change_id], manifest, e.sites, e.first_seen_run) for e in entries
+        ]
+
+    fallback = planned.fallback_entries
+    return planned.model_copy(
+        update={
+            "entries": rebuilt(planned.entries),
+            "fallback_entries": None if fallback is None else rebuilt(fallback),
+        }
+    )
 
 
 @dataclass(frozen=True)

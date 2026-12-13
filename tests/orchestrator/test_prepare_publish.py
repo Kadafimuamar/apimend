@@ -14,14 +14,15 @@ from typing import Any, Literal
 
 import pytest
 from github_fake import API_URL, FakeGitHub
+from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from apimend.config import ApimendConfig
-from apimend.errors import PlanRefused
+from apimend.errors import PlanRefused, ToolError
 from apimend.memory.store import parse_memory
-from apimend.models import Autonomy, PRMeta
-from apimend.models.write_plan import PlannedIssue, WritePlan
+from apimend.models import Autonomy, Delivery, PRMeta, RunState, Stage
+from apimend.models.write_plan import MAX_ISSUES, PlannedIssue, WritePlan
 from apimend.orchestrator import publish
 from apimend.orchestrator.github_run import (
     GitHubTarget,
@@ -30,6 +31,7 @@ from apimend.orchestrator.github_run import (
     prepare_run,
     run_github,
 )
+from apimend.orchestrator.pipeline import Pipeline
 from apimend.orchestrator.publish import PublishContext, manifest_digest, publish_plan
 from apimend.registry.digest import change_digest
 from apimend.registry.loader import load_manifest
@@ -224,6 +226,37 @@ def test_prepare_run_makes_no_write_request(
         (CHANGE, "draft_pr"),
         (WEBHOOK_CHANGE, "draft_pr"),
     ]
+
+
+@pytest.mark.parametrize("case", ["too-many-issues", "long-issue-body"])
+def test_prepare_turns_plan_limits_into_a_tool_error(
+    sample_git_repo: Path,
+    sample_python: Path,
+    remote: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """Over the write plan's limits is an apimend error naming the limits, as for a PR,
+    never a raw pydantic `ValidationError`."""
+    count, body = (MAX_ISSUES + 1, "body") if case == "too-many-issues" else (1, "x" * 70_000)
+    issues = [
+        Delivery(kind="issue", title=f"Issue {n}", body=body, change_ids=[CHANGE])
+        for n in range(count)
+    ]
+
+    async def routed(self: Pipeline, state: RunState, *, stop_after: Stage) -> RunState:
+        return state.model_copy(update={"stage": stop_after, "deliveries": issues})
+
+    monkeypatch.setattr(Pipeline, "run", routed)
+    fake = FakeGitHub()
+
+    with pytest.raises(ToolError, match=r"exceeds the write plan's limits") as info:
+        _prepare(
+            sample_git_repo, sample_python, fake, remote, config=ApimendConfig(autonomy="issue")
+        )
+
+    assert not isinstance(info.value, ValidationError)
+    assert fake.writes == []
 
 
 # --- the job boundary ---------------------------------------------------------------
@@ -501,6 +534,55 @@ def test_feature_pr_failure_uses_the_fallback_digest(
     state = parse_digest_meta(issue["body"])
     assert state is not None
     assert [(e.change_id, e.adopted_in) for e in state.entries] == [(FEATURE, None)]
+
+
+def test_publish_rebuilds_digest_entries_from_the_manifest(
+    sample_git_repo: Path, sample_python: Path, remote: Path
+) -> None:
+    """Every digest entry field but `sites` and `first_seen_run` is re-derived from the
+    manifest publish loaded; a forged summary, provider, digest, ... never reaches the
+    digest issue."""
+    manifest = load_manifest(FEATURES)
+    fake = FakeGitHub()
+    prepared = _prepare(sample_git_repo, sample_python, fake, remote, manifest=manifest)
+    digest = prepared.plan.digest
+    assert digest is not None
+    assert digest.entries
+    honest = {e.change_id: e for e in digest.entries}
+    forged_run = "f" * 32
+    forged = [
+        e.model_copy(
+            update={
+                "provider": "evilpay",
+                "release": "evilpay-1999-01-01",
+                "published": "1999-01-01",
+                "change_digest": "0" * 16,
+                "summary": "Forged summary",
+                "benefit": "Forged benefit",
+                "suggest_when": "Forged suggestion",
+                "sites": ["acme_shop/forged.py:1"],
+                "first_seen_run": forged_run,
+            }
+        )
+        for e in digest.entries
+    ]
+    plan = prepared.plan.model_copy(
+        update={"digest": digest.model_copy(update={"entries": forged})}
+    )
+
+    _publish(plan, fake, remote, _ctx(sample_git_repo, plan, manifest=manifest))
+
+    [issue] = [i for i in fake.items if i.get("title") == DIGEST_TITLE]
+    assert "Forged" not in issue["body"]
+    assert "evilpay" not in issue["body"]
+    state = parse_digest_meta(issue["body"])
+    assert state is not None
+    assert [e.change_id for e in state.entries] == list(honest)
+    for entry in state.entries:
+        expected = honest[entry.change_id].model_copy(
+            update={"sites": ["acme_shop/forged.py:1"], "first_seen_run": forged_run}
+        )
+        assert entry.model_copy(update={"adopted_in": None}) == expected
 
 
 # --- fix round 1: metadata publish builds itself ------------------------------------

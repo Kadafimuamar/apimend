@@ -25,18 +25,20 @@ planned or open, the feature pass waits.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from apimend.agents.base import ModelSpec, RunBudget
 from apimend.agents.liaison import StaticLiaison, with_opportunities
 from apimend.agents.watcher import StaticWatcher
 from apimend.config import ApimendConfig, ModelRole
-from apimend.errors import ConfigError
+from apimend.errors import ConfigError, ToolError
 from apimend.log import get_logger
 from apimend.memory.branch_store import BranchStore
 from apimend.memory.digest import choose_digest
@@ -47,7 +49,7 @@ from apimend.memory.sync import (
     reproposed,
     with_digest_issue,
 )
-from apimend.models import Decision, RunState, Stage
+from apimend.models import Decision, Delivery, RunState, Stage
 from apimend.models.write_plan import (
     OutcomePatch,
     PlannedDigest,
@@ -290,26 +292,33 @@ async def _prepare(
         memory_write: bool,
         notes: list[str],
     ) -> WritePlan:
-        return WritePlan(
-            version=1,
-            repo=target.repo,
-            workflow_run_id=workflow_run_id,
-            workflow_run_attempt=workflow_run_attempt,
-            run_id=initial.run_id,
-            release_id=release,
-            base_sha=base_sha,
-            manifest_ref=manifest_ref,
-            manifest_digest=digest,
-            config_path=config_path,
-            working_directory=working_directory,
-            autonomy=config.autonomy,
-            pull_requests=pull_requests,
-            issues=issues,
-            outcome_patches=outcome_patches,
-            digest=planned_digest,
-            memory_write=memory_write,
-            notes=notes,
-        )
+        """The plan, or `ToolError` (as `PlanningPublisher` raises for a PR) when it is
+        over the plan's limits: more than `MAX_ISSUES` issues, an over-long body."""
+        try:
+            return WritePlan(
+                version=1,
+                repo=target.repo,
+                workflow_run_id=workflow_run_id,
+                workflow_run_attempt=workflow_run_attempt,
+                run_id=initial.run_id,
+                release_id=release,
+                base_sha=base_sha,
+                manifest_ref=manifest_ref,
+                manifest_digest=digest,
+                config_path=config_path,
+                working_directory=working_directory,
+                autonomy=config.autonomy,
+                pull_requests=pull_requests,
+                issues=issues,
+                outcome_patches=outcome_patches,
+                digest=planned_digest,
+                memory_write=memory_write,
+                notes=notes,
+            )
+        except ValidationError as exc:
+            raise ToolError(
+                f"the run exceeds the write plan's limits ({exc.error_count()} problem(s))"
+            ) from exc
 
     if _provider_skipped(config, manifest):
         _log.info("github_run.provider_not_configured", provider=manifest.provider.id)
@@ -463,11 +472,7 @@ async def _prepare(
                         message=partial(commit_message, to_migrate),
                         decisions=state.decisions,
                     )
-        issues = [
-            PlannedIssue(title=d.title, body=d.body, change_ids=list(d.change_ids))
-            for d in state.deliveries
-            if d.kind == "issue"
-        ]
+        issues = _planned_issues(state.deliveries)
         feature_pr: PlannedPullRequest | None = None
         fallback: list[Decision] | None = None
         # The feature fix is verified against the whole new contract from the base
@@ -546,6 +551,21 @@ async def _prepare(
         notes=notes,
         feature_fallback=fallback,
     )
+
+
+def _planned_issues(deliveries: Sequence[Delivery]) -> list[PlannedIssue]:
+    """The issue deliveries as planned issues, or `ToolError` when one is over the write
+    plan's limits (an over-long title or body), as `PlanningPublisher` does for a PR."""
+    try:
+        return [
+            PlannedIssue(title=d.title, body=d.body, change_ids=list(d.change_ids))
+            for d in deliveries
+            if d.kind == "issue"
+        ]
+    except ValidationError as exc:
+        raise ToolError(
+            f"an issue exceeds the write plan's limits ({exc.error_count()} problem(s))"
+        ) from exc
 
 
 def _provider_skipped(config: ApimendConfig, manifest: Manifest) -> bool:

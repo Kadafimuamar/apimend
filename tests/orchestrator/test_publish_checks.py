@@ -336,6 +336,17 @@ def test_check_plan_refuses_an_unknown_change_id(tmp_path: Path) -> None:
         _refused(plan, _ctx(tmp_path), _fake(), "change ids")
 
 
+def test_check_plan_refuses_a_change_id_delivered_twice(tmp_path: Path) -> None:
+    issue = PlannedIssue(title="t", body="b", change_ids=[CHANGE])
+    for plan in (
+        _plan(issues=[issue]),  # in the PR and in an issue
+        _plan(pull_requests=[], issues=[issue, issue]),
+        _plan(pull_requests=[_pr(change_ids=[CHANGE, CHANGE])]),
+    ):
+        message = _refused(plan, _ctx(tmp_path), _fake(), "change ids")
+        assert f"delivered more than once (one PR or issue each): {CHANGE!r}" in message
+
+
 def test_check_plan_refuses_more_issues_than_changes(tmp_path: Path) -> None:
     issue = PlannedIssue(title="t", body="b", change_ids=[CHANGE])
     plan = _plan(issues=[issue, issue, issue])
