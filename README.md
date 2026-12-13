@@ -73,7 +73,9 @@ The workflow has two jobs, and each holds one kind of secret:
 - `prepare` runs your repository's code (its tests run during verification). It gets a **read-only** token (`contents`, `pull-requests` and `issues`: read) and the model keys. It fixes and verifies, then uploads a plan as a one-day artifact.
 - `publish` gets the **write** token (`contents`, `pull-requests` and `issues`: write) and no model keys. It runs none of your code: it downloads the plan, checks it against a fresh checkout of the run's commit, and opens the PRs and issues. It refuses a plan that does not pass its checks. Give it the same `working-directory` and `config` inputs as `prepare`, if you set any.
 
-So code in your repository or its dependencies can reach the model keys, but not the write token. Use dedicated model keys with a spend cap. `command: run` is gone from the Action (`apimend run` still works locally and in one process).
+So code in your repository or its dependencies can reach the model keys, but not the write token. Use dedicated model keys with a spend cap.
+
+The plan artifact is named after the run attempt, and `publish` accepts only a plan from its own attempt. To retry a failed run, use *Re-run all jobs*: re-running only the failed `publish` job finds no plan for the new attempt and fails. `command: run` is gone from the Action (`apimend run` still works locally and in one process).
 
 Optional `.apimend.yml`:
 

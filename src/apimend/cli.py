@@ -895,9 +895,12 @@ def _refuse_model_keys() -> None:
 def publish(
     plan_file: Annotated[Path, typer.Argument(metavar="PLAN", help="The plan `prepare` wrote.")],
     checkout: Annotated[
-        Path,
-        typer.Option("--checkout", help="The git checkout at the plan's base commit."),
-    ],
+        Path | None,
+        typer.Option(
+            "--checkout",
+            help="The git checkout at the plan's base commit (required unless --base-only).",
+        ),
+    ] = None,
     working_directory: Annotated[
         str,
         typer.Option("--working-directory", help="The repo, relative to the checkout root."),
@@ -932,6 +935,8 @@ def publish(
                 )
             typer.echo(f"base={plan.base_sha}")
             return
+        if checkout is None:
+            raise ConfigError("apimend publish needs --checkout (the base commit's checkout)")
         target = _github_target(github_repo)
         ctx = PublishContext(
             repo=target.repo,

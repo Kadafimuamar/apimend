@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import stat
@@ -11,7 +12,10 @@ from typing import Any, cast
 
 import pytest
 import yaml
+from github_fake import API_URL, FakeGitHub
+from typer.testing import CliRunner
 
+from apimend import cli
 from apimend.tools.sandbox import run_command
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -423,6 +427,107 @@ def test_publish_refuses_to_run_outside_the_action_steps(tmp_path: Path) -> None
     result = asyncio.run(run_command([str(ENTRYPOINT)], cwd=tmp_path, env=env))
 
     assert result.returncode == 2
+    assert "apimend: publish runs inside the Action only" in result.stderr
+
+
+_EXPRESSION = re.compile(r"\$\{\{\s*(runner\.temp|inputs\.[A-Za-z0-9_-]+)\s*\}\}")
+
+
+def _step_env(name: str, runner_temp: Path, inputs: dict[str, str]) -> dict[str, str]:
+    """The `env:` the action gives step `name`, its `${{ }}` expressions filled in."""
+    step = next(s for s in _yaml(ACTION)["runs"]["steps"] if s.get("name") == name)
+
+    def value(match: re.Match[str]) -> str:
+        expr = match.group(1)
+        return str(runner_temp) if expr == "runner.temp" else inputs[expr.removeprefix("inputs.")]
+
+    return {str(k): _EXPRESSION.sub(value, str(v)) for k, v in step["env"].items()}
+
+
+def test_publish_argvs_from_the_entrypoint_parse_in_the_real_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "b" * 40
+    runner_temp = tmp_path / "rt"
+    (runner_temp / "apimend-plan").mkdir(parents=True)
+    plan: dict[str, object] = {
+        "version": 1,
+        "repo": "acme/shop",
+        "workflow_run_id": "4242",
+        "workflow_run_attempt": "2",
+        "run_id": "a" * 32,
+        "release_id": "acmepay-2026-11-01",
+        "base_sha": sha,
+        "manifest_ref": "acmepay/acmepay-2026-11-01",
+        "manifest_digest": "sha256:" + "0" * 64,
+        "config_path": None,
+        "working_directory": ".",
+        "autonomy": "pr",
+        "pull_requests": [],
+        "issues": [],
+        "outcome_patches": [],
+        "digest": None,
+        "memory_write": False,
+        "notes": [],
+    }
+    (runner_temp / "apimend-plan" / "apimend-plan.json").write_text(json.dumps(plan))
+    inputs = {"command": "publish", "config": "", "working-directory": "."}
+    # The runner's own variables, which the entrypoint passes through untouched.
+    runner_env: dict[str, str | None] = {
+        "GITHUB_REPOSITORY": "acme/shop",
+        "GITHUB_RUN_ID": "4242",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_SHA": sha,
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_TOKEN": None,
+        "APIMEND_GITHUB_TOKEN_FILE": None,
+        "APIMEND_MODEL_ENV_FILE": None,
+        "GITHUB_STEP_SUMMARY": None,
+        "APIMEND_GITHUB_API_URL": API_URL,
+    }
+    fake = FakeGitHub()
+    monkeypatch.setattr(cli, "_github_transport", lambda: fake.transport)
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+
+    base_env = _step_env("Check the plan's base commit", runner_temp, inputs)
+    base_argv = _run_entrypoint(tmp_path, RUNNER_TEMP=str(runner_temp), **base_env)[5:]
+    base = runner.invoke(cli.app, base_argv, env={**runner_env, **base_env})
+
+    assert "--checkout" not in base_argv
+    assert "APIMEND_GITHUB_TOKEN_FILE" not in base_env  # and no GITHUB_TOKEN either
+    assert base.exit_code == 0, base.stderr
+    assert base.stdout.strip() == f"base={sha}"
+    assert fake.calls == []
+
+    (runner_temp / "apimend-token").write_text("ghs_FAKEtoken0123456789")
+    send_env = _step_env("apimend publish", runner_temp, inputs)
+    send_argv = _run_entrypoint(tmp_path, RUNNER_TEMP=str(runner_temp), **send_env)[5:]
+    send = runner.invoke(cli.app, send_argv, env={**runner_env, **send_env})
+
+    # It gets past option parsing; the fake environment (no checkout) may fail it later.
+    assert send.exit_code != 2, send.stderr
+    assert "Missing option" not in send.stderr
+    assert "needs --checkout" not in send.stderr
+
+
+def test_publish_writes_the_token_file_only_right_before_the_send_step() -> None:
+    steps = _yaml(ACTION)["runs"]["steps"]
+    names = [s.get("name") for s in steps]
+    general = steps[names.index("Hand the token to apimend")]
+    stash = steps[names.index("Hand the token to apimend publish")]
+    send = names.index("apimend publish")
+
+    # Prepare and respond: the token file is written first, as before.
+    assert general["if"] == "inputs.command != 'publish'"
+    assert names.index("Hand the token to apimend") < names.index("apimend run")
+    # Publish: written by the step just before the send step, and given to nothing else.
+    assert names.index("Hand the token to apimend publish") == send - 1
+    assert stash["if"] == "inputs.command == 'publish'"
+    assert stash["env"] == {"APIMEND_TOKEN": "${{ inputs.github-token }}"}
+    assert "umask 077" in stash["run"]
+    holders = [s.get("name") for s in steps if "APIMEND_GITHUB_TOKEN_FILE" in s.get("env", {})]
+    assert holders == ["apimend publish", "apimend run"]
 
 
 def test_prepare_uploads_the_plan_and_publish_downloads_it() -> None:

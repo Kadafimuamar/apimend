@@ -71,18 +71,20 @@ runs:
         enable-cache: false
     # The token goes to apimend through a private file it deletes on start, so it is
     # never in the environment of the process that runs the repo's tests (which could
-    # read a parent's environment through /proc).
+    # read a parent's environment through /proc). Publish writes it only right before
+    # its last step, the one that needs it.
     - name: Hand the token to apimend
+      if: inputs.command != 'publish'
       shell: bash
       run: umask 077 && printf '%s' "$APIMEND_TOKEN" > "$RUNNER_TEMP/apimend-token"
       env:
         APIMEND_TOKEN: ${{ inputs.github-token }}
-    # The same for model keys: a private file apimend reads, deletes, and loads into its
-    # own process after start, where /proc/<pid>/environ doesn't show them.
     - name: Refuse model keys in publish
       if: inputs.command == 'publish' && inputs.model-env != ''
       shell: bash
       run: 'echo "apimend: publish takes no model keys" >&2 && exit 2'
+    # The same for model keys: a private file apimend reads, deletes, and loads into its
+    # own process after start, where /proc/<pid>/environ doesn't show them.
     - name: Hand the model keys to apimend
       if: inputs.command != 'publish'
       shell: bash
@@ -102,7 +104,6 @@ runs:
       shell: bash
       run: '"$GITHUB_ACTION_PATH/action/entrypoint.sh" >> "$GITHUB_OUTPUT"'
       env:
-        APIMEND_GITHUB_TOKEN_FILE: ${{ runner.temp }}/apimend-token
         APIMEND_PUBLISH_STEP: base
         INPUT_COMMAND: ${{ inputs.command }}
         INPUT_CONFIG: ${{ inputs.config }}
@@ -118,6 +119,12 @@ runs:
         token: ${{ inputs.github-token }}
         persist-credentials: false
         fetch-depth: 1
+    - name: Hand the token to apimend publish
+      if: inputs.command == 'publish'
+      shell: bash
+      run: umask 077 && printf '%s' "$APIMEND_TOKEN" > "$RUNNER_TEMP/apimend-token"
+      env:
+        APIMEND_TOKEN: ${{ inputs.github-token }}
     - name: apimend publish
       if: inputs.command == 'publish'
       shell: bash

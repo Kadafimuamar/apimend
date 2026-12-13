@@ -565,6 +565,24 @@ def test_publish_base_only_prints_the_sha_and_sends_nothing(
     assert traffic.calls == []
 
 
+def test_publish_needs_checkout_unless_base_only(tmp_path: Path, traffic: FakeGitHub) -> None:
+    plan = tmp_path / "plan.json"
+    plan.write_text(_plan_text(tmp_path))
+
+    base = runner.invoke(
+        app, ["publish", str(plan), "--base-only"], env=_publish_env(GITHUB_TOKEN=None)
+    )
+
+    assert base.exit_code == 0, base.stderr
+    assert base.stdout.strip() == f"base={'b' * 40}"
+
+    send = runner.invoke(app, ["publish", str(plan)], env=_publish_env())
+
+    assert send.exit_code == 1
+    assert "apimend publish needs --checkout (the base commit's checkout)" in send.stderr
+    assert traffic.calls == []
+
+
 def _three_prs(text: str) -> str:
     data = json.loads(text)
     pr: dict[str, object] = {
