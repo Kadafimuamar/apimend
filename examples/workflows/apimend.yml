@@ -64,6 +64,7 @@ jobs:
       issues: write
     steps:
       # Give publish the same working-directory and config inputs as prepare, if you set any.
+      # Both are relative to the repository root (checked out at the workspace root).
       - uses: manohosnyy/apimend@v0.1.0
         with:
           command: publish

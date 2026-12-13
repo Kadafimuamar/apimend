@@ -71,11 +71,17 @@ Copy [`examples/workflows/apimend.yml`](examples/workflows/apimend.yml) to `.git
 The workflow has two jobs, and each holds one kind of secret:
 
 - `prepare` runs your repository's code (its tests run during verification). It gets a **read-only** token (`contents`, `pull-requests` and `issues`: read) and the model keys. It fixes and verifies, then uploads a plan as a one-day artifact.
-- `publish` gets the **write** token (`contents`, `pull-requests` and `issues`: write) and no model keys. It runs none of your code: it downloads the plan, checks it against a fresh checkout of the run's commit, and opens the PRs and issues. It refuses a plan that does not pass its checks. Give it the same `working-directory` and `config` inputs as `prepare`, if you set any.
+- `publish` gets the **write** token (`contents`, `pull-requests` and `issues`: write) and no model keys. It runs none of your code: it downloads the plan, checks it against a fresh checkout of the run's commit, and opens the PRs and issues. It refuses a plan that does not pass its checks. Give it the same `working-directory` and `config` inputs as `prepare`, if you set any. Both inputs are relative to the repository root: check the repository out at the workspace root (no `path:` on `actions/checkout`), or `prepare` refuses before doing any work.
 
-So code in your repository or its dependencies can reach the model keys, but not the write token. Use dedicated model keys with a spend cap.
+So code in your repository or its dependencies can reach the model keys, but not the write token. Use dedicated model keys with a spend cap. This holds when each job gets a fresh machine, as on GitHub-hosted runners or ephemeral self-hosted runners. On a persistent self-hosted runner, files or processes your code leaves behind in `prepare` can still be there when `publish` runs on the same machine with the write token.
 
 The plan artifact is named after the run attempt, and `publish` accepts only a plan from its own attempt. To retry a failed run, use *Re-run all jobs*: re-running only the failed `publish` job finds no plan for the new attempt and fails. `command: run` is gone from the Action (`apimend run` still works locally and in one process).
+
+A few things follow from `publish` reading only a fresh checkout of the run's commit:
+
+- Commit the manifest (unless you use a bundled registry id) and `.apimend.yml` at that commit: `publish` reads both from its checkout, not from the `prepare` job's files.
+- `prepare` runs only on the default branch's latest commit. If the default branch moved after the run was triggered, it refuses; re-run the workflow.
+- `publish` can't commit a change to a `.py` file that `.gitattributes` marks binary (`binary` or `-diff`): the plan's diff has no text for it, so `publish` refuses the plan.
 
 Optional `.apimend.yml`:
 
