@@ -819,8 +819,10 @@ def test_feature_pass_waits_while_the_migration_pr_is_open(
     assert _issue_posts(fake) == []
     assert first.feature_branch is None
     feature = next(d for d in first.feature_decisions if d.change_id == FEATURE)
-    assert (feature.action, feature.reasons[-1]) == ("digest", _waits(url))
-    assert _waits(url) in first.notes
+    # Prepare decides before publish opens the PR, so it has no URL yet.
+    planned = "the migration PR this run opens"
+    assert (feature.action, feature.reasons[-1]) == ("digest", _waits(planned))
+    assert _waits(planned) in first.notes
     assert f"`{FEATURE}` | digest" in render_summary(first)
     [issue] = _digest_issues(fake)
     state = parse_digest_meta(issue["body"])

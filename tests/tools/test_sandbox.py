@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import posixpath
+import re
 import shutil
 import signal
 import subprocess
@@ -15,15 +17,18 @@ from typing import Any
 
 import pytest
 
-from apimend.errors import SandboxError
+from apimend.errors import NotARegularFileError, SandboxError
 from apimend.tools import sandbox
 from apimend.tools.sandbox import (
     CommandResult,
     changed_files,
     commit_branch,
     commit_detached,
+    commit_from_diff,
+    create_branch,
     create_worktree,
     diff,
+    file_at,
     file_at_head,
     run_command,
     run_git,
@@ -113,6 +118,7 @@ def test_run_command_keeps_only_the_tail_of_huge_output(tmp_path: Path) -> None:
 
     assert result.stdout.endswith("END")
     assert len(result.stdout) <= 1_048_576
+    assert result.truncated
 
 
 def test_run_command_output_cap_can_be_raised(tmp_path: Path) -> None:
@@ -123,6 +129,7 @@ def test_run_command_output_cap_can_be_raised(tmp_path: Path) -> None:
     )
 
     assert len(result.stdout) == 3_000_003
+    assert not result.truncated
 
 
 def test_run_git_raises_on_failure(tmp_path: Path) -> None:
@@ -247,6 +254,60 @@ def test_failed_commit_leaves_no_branch(git_repo: Path) -> None:
         asyncio.run(scenario())  # nothing changed: the commit itself fails
     listed = asyncio.run(run_git(["branch", "--list", "apimend/x"], cwd=git_repo))
     assert listed.strip() == ""
+
+
+def test_create_branch_points_a_new_branch_at_a_planned_commit(git_repo: Path) -> None:
+    base = asyncio.run(run_git(["rev-parse", "HEAD"], cwd=git_repo)).strip()
+    (git_repo / "sub" / "a.py").write_text("x = 2\n", encoding="utf-8")
+    patch = asyncio.run(diff(git_repo / "sub"))
+    asyncio.run(run_git(["checkout", "--", "."], cwd=git_repo))
+    sha = asyncio.run(
+        commit_from_diff(
+            git_repo, base=base, prefix="sub", diff=patch, files=["a.py"], message="fix: x"
+        )
+    )
+
+    asyncio.run(create_branch(git_repo, "apimend/x", sha))
+
+    assert asyncio.run(run_git(["rev-parse", "apimend/x"], cwd=git_repo)).strip() == sha
+    head = asyncio.run(run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=git_repo))
+    assert head.strip() == "main"
+    assert (git_repo / "sub" / "a.py").read_text() == "x = 1\n"
+    with pytest.raises(SandboxError, match="already exists"):
+        asyncio.run(create_branch(git_repo, "apimend/x", base))
+    assert asyncio.run(run_git(["rev-parse", "apimend/x"], cwd=git_repo)).strip() == sha
+    with pytest.raises(SandboxError, match="invalid branch name"):
+        asyncio.run(create_branch(git_repo, "bad..name", sha))
+    with pytest.raises(SandboxError, match="invalid revision"):
+        asyncio.run(create_branch(git_repo, "apimend/y", "--all"))
+
+
+def test_a_renamed_file_publishes_through_commit_from_diff(git_repo: Path) -> None:
+    """A rename prepared in a checkout (`git mv`, then an edit) is listed and diffed as a
+    delete plus an add, so `commit_from_diff` rebuilds it with both paths listed."""
+    base = asyncio.run(run_git(["rev-parse", "HEAD"], cwd=git_repo)).strip()
+
+    async def prepared() -> tuple[str, list[str]]:
+        await run_git(["mv", "sub/a.py", "sub/b.py"], cwd=git_repo)
+        (git_repo / "sub" / "b.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+        try:
+            return await sandbox.diff_since(git_repo, base), await sandbox.files_since(
+                git_repo, base
+            )
+        finally:
+            await run_git(["reset", "-q", "--hard", base], cwd=git_repo)
+
+    patch, files = asyncio.run(prepared())
+
+    assert files == ["sub/a.py", "sub/b.py"]
+    assert "rename from" not in patch
+    assert "deleted file mode" in patch
+    assert "new file mode" in patch
+    sha = asyncio.run(
+        commit_from_diff(git_repo, base=base, prefix="", diff=patch, files=files, message="mv")
+    )
+    tree = asyncio.run(run_git(["ls-tree", "-r", "--name-only", sha], cwd=git_repo))
+    assert tree.split() == ["sub/b.py"]
 
 
 def test_commit_skips_the_repos_hooks_and_signing(git_repo: Path) -> None:
@@ -1065,6 +1126,472 @@ def test_commit_with_nothing_to_commit_is_refused_without_a_branch(git_repo: Pat
         asyncio.run(scenario())
     listed = asyncio.run(run_git(["branch", "--list", "apimend/x"], cwd=git_repo))
     assert listed.strip() == ""
+
+
+# --- a commit built from a planned diff (the publish job) ------------------------------
+
+
+def _commit_files(repo: Path, files: dict[str, str]) -> str:
+    """Write `files` (relative to `repo`), commit them, and return the new HEAD."""
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+
+    async def commit() -> str:
+        await run_git(["add", "-A"], cwd=repo)
+        await run_git(["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "c"], cwd=repo)
+        return (await run_git(["rev-parse", "HEAD"], cwd=repo)).strip()
+
+    return asyncio.run(commit())
+
+
+def _plan(
+    repo: Path, edit: Callable[[Path], None], *, prefix: str = ""
+) -> tuple[str, str, list[str]]:
+    """Make `edit` in a throwaway worktree of `repo` (at `prefix`) the way the prepare job
+    does, and return what a plan holds: `(base, diff, files)`. New files are marked
+    intent-to-add so `diff()` shows them."""
+
+    async def scenario() -> tuple[str, str, list[str]]:
+        async with worktree(repo / prefix if prefix else repo) as wt:
+            edit(wt.repo_dir)
+            new = await run_git(["ls-files", "-z", "--others"], cwd=wt.repo_dir)
+            names = [name for name in new.split("\0") if name]
+            if names:
+                await run_git(["add", "-N", "--", *names], cwd=wt.repo_dir)
+            return wt.base_commit, await diff(wt.repo_dir), await changed_files(wt.repo_dir)
+
+    return asyncio.run(scenario())
+
+
+_DIFF_OPTIONS = sandbox._DIFF_OPTIONS  # pyright: ignore[reportPrivateUsage]
+
+
+def _committed_diff(repo_dir: Path, base: str, sha: str) -> str:
+    return asyncio.run(run_git(["diff", *_DIFF_OPTIONS, base, sha], cwd=repo_dir))
+
+
+def _tree(repo: Path, sha: str) -> list[str]:
+    out = asyncio.run(run_git(["ls-tree", "-r", "-z", "--name-only", sha], cwd=repo))
+    return sorted(name for name in out.split("\0") if name)
+
+
+def _show(repo: Path, sha: str, path: str) -> str:
+    return asyncio.run(run_git(["show", f"{sha}:{path}"], cwd=repo))
+
+
+def test_commit_from_diff_builds_the_planned_change(git_repo: Path) -> None:
+    _commit_files(git_repo, {"sub/b.py": "y = 1\n"})
+
+    def edit(root: Path) -> None:
+        (root / "sub" / "a.py").write_text("x = 2\n", encoding="utf-8")
+        (root / "sub" / "b.py").write_text("y = 1\nz = 3\n", encoding="utf-8")
+
+    base, planned, files = _plan(git_repo, edit)
+    assert files == ["sub/a.py", "sub/b.py"]
+
+    sha = asyncio.run(
+        commit_from_diff(git_repo, base=base, prefix="", diff=planned, files=files, message="m")
+    )
+
+    assert _committed_diff(git_repo, base, sha) == planned
+    parents = asyncio.run(run_git(["rev-list", "--parents", "-n", "1", sha], cwd=git_repo))
+    assert parents.split() == [sha, base]
+    assert _show(git_repo, sha, "sub/b.py") == "y = 1\nz = 3\n"
+    # The checkout itself is untouched.
+    assert (git_repo / "sub" / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+
+
+def test_commit_from_diff_handles_unusual_names(git_repo: Path) -> None:
+    _commit_files(git_repo, {"sub/with space.py": "a = 1\n", "sub/gone.py": "def gone(): ...\n"})
+
+    def edit(root: Path) -> None:
+        (root / "sub" / "with space.py").write_text("a = 2\n", encoding="utf-8")
+        (root / "sub" / "naïve café.py").write_text("print('new file')\n", encoding="utf-8")
+        (root / "sub" / "gone.py").unlink()
+
+    base, planned, files = _plan(git_repo, edit)
+    assert files == ["sub/gone.py", "sub/naïve café.py", "sub/with space.py"]
+
+    sha = asyncio.run(
+        commit_from_diff(git_repo, base=base, prefix="", diff=planned, files=files, message="m")
+    )
+
+    assert _committed_diff(git_repo, base, sha) == planned
+    assert _tree(git_repo, sha) == ["sub/a.py", "sub/naïve café.py", "sub/with space.py"]
+    assert _show(git_repo, sha, "sub/naïve café.py") == "print('new file')\n"
+    assert _show(git_repo, sha, "sub/with space.py") == "a = 2\n"
+
+
+def test_commit_from_diff_applies_under_a_prefix(git_repo: Path) -> None:
+    def edit(repo_dir: Path) -> None:
+        (repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+
+    base, planned, files = _plan(git_repo, edit, prefix="sub")
+    assert files == ["a.py"]
+    assert "a/a.py" in planned  # relative to the repo directory, not the git root
+
+    sha = asyncio.run(
+        commit_from_diff(git_repo, base=base, prefix="sub", diff=planned, files=files, message="m")
+    )
+
+    assert _committed_diff(git_repo / "sub", base, sha) == planned
+    assert _tree(git_repo, sha) == ["sub/a.py"]
+    assert _show(git_repo, sha, "sub/a.py") == "x = 2\n"
+    # Without the prefix the same diff names `a.py` at the root, which is not there.
+    with pytest.raises(SandboxError, match="does not apply"):
+        asyncio.run(
+            commit_from_diff(git_repo, base=base, prefix="", diff=planned, files=files, message="m")
+        )
+
+
+def test_commit_from_diff_refuses_a_file_not_listed(git_repo: Path) -> None:
+    _commit_files(git_repo, {"sub/b.py": "y = 1\n"})
+
+    def edit(repo_dir: Path) -> None:
+        (repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+        (repo_dir / "b.py").write_text("y = 2\n", encoding="utf-8")
+
+    base, planned, _ = _plan(git_repo, edit, prefix="sub")
+
+    with pytest.raises(SandboxError, match=r"does not match the planned diff.*not list: sub/b\.py"):
+        asyncio.run(
+            commit_from_diff(
+                git_repo, base=base, prefix="sub", diff=planned, files=["a.py"], message="m"
+            )
+        )
+
+
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize(
+    ("prefix", "path"),
+    [
+        ("", ".github/workflows/x.yml"),
+        ("", ".gitattributes"),
+        ("sub", ".github/x"),
+        ("sub", "a/.github/b.py"),  # any component, not only the first
+        ("", "sub/pkg/.GitHub/x"),
+        ("sub", ".env"),  # secret configuration, as the secret guard names it
+        ("", "sub/certs/server.pem"),
+    ],
+)
+def test_commit_from_diff_refuses_a_workflow_path(
+    git_repo: Path, prefix: str, path: str, listed: bool
+) -> None:
+    def edit(repo_dir: Path) -> None:
+        (repo_dir / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo_dir / path).write_text("on: push\n", encoding="utf-8")
+
+    base, planned, files = _plan(git_repo, edit, prefix=prefix)
+    assert files == [path]
+    refused = posixpath.join(prefix, path)
+
+    # Listed, it is refused before anything is applied; unlisted, after the commit.
+    with pytest.raises(SandboxError, match=f"touches a refused path: {re.escape(refused)}"):
+        asyncio.run(
+            commit_from_diff(
+                git_repo,
+                base=base,
+                prefix=prefix,
+                diff=planned,
+                files=files if listed else ["a.py"],
+                message="m",
+            )
+        )
+
+
+def test_commit_from_diff_refuses_a_nested_git_directory(git_repo: Path) -> None:
+    # Git itself won't stage a `.git` component, so the plan is written by hand; it is
+    # refused for its name before git sees it.
+    planned = (
+        "diff --git a/pkg/.git/x b/pkg/.git/x\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/pkg/.git/x\n"
+        "@@ -0,0 +1 @@\n"
+        "+x\n"
+    )
+
+    with pytest.raises(SandboxError, match=r"touches a refused path: sub/pkg/\.git/x"):
+        asyncio.run(
+            commit_from_diff(
+                git_repo, base="HEAD", prefix="sub", diff=planned, files=["pkg/.git/x"], message="m"
+            )
+        )
+
+
+def test_commit_from_diff_refuses_git_output_too_large_to_check(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Paths under a long prefix make the list of changed paths longer than the diff
+    # (whose paths are relative). An unlisted `.github/x` sorts first; with the cap set so
+    # that only the last entry survives, cut on a NUL, the list read would look whole and
+    # show only the listed `a.py`.
+    prefix = "sub/" + "/".join(["d" * 60] * 5)
+    _commit_files(git_repo, {f"{prefix}/a.py": "x = 1\n"})
+
+    def edit(repo_dir: Path) -> None:
+        (repo_dir / "a.py").write_text("x = 2\n", encoding="utf-8")
+        (repo_dir / ".github").mkdir()
+        (repo_dir / ".github" / "x").write_text("on: push\n", encoding="utf-8")
+
+    base, planned, files = _plan(git_repo, edit, prefix=prefix)
+    assert files == [".github/x", "a.py"]
+
+    async def last_entry() -> str:
+        old = (await run_git(["rev-parse", f"{base}:{prefix}/a.py"], cwd=git_repo)).strip()
+        new = await run_git(["hash-object", "--stdin"], cwd=git_repo, input=b"x = 2\n")
+        return f":100644 100644 {old} {new.strip()} M\0{prefix}/a.py\0"
+
+    kept = len(asyncio.run(last_entry()).encode())
+    assert kept > len(planned.encode()) + 1  # the cap, not the diff's size, sets the limit
+    monkeypatch.setattr(sandbox, "MAX_OUTPUT_BYTES", kept)
+
+    with pytest.raises(SandboxError, match="git output too large to check; nothing was committed"):
+        asyncio.run(
+            commit_from_diff(
+                git_repo, base=base, prefix=prefix, diff=planned, files=["a.py"], message="m"
+            )
+        )
+
+
+@pytest.mark.parametrize("name", ["a.py", "notes.txt"])
+def test_commit_from_diff_refuses_a_listed_file_turned_into_a_symlink(
+    git_repo: Path, name: str
+) -> None:
+    _commit_files(git_repo, {"sub/notes.txt": "n\n"})
+
+    def edit(repo_dir: Path) -> None:
+        (repo_dir / name).unlink()
+        (repo_dir / name).symlink_to("/etc/hosts")
+
+    base, planned, files = _plan(git_repo, edit, prefix="sub")
+    assert files == [name]
+
+    with pytest.raises(
+        SandboxError, match=rf"not a regular file: sub/{re.escape(name)} \(mode 120000"
+    ):
+        asyncio.run(
+            commit_from_diff(
+                git_repo, base=base, prefix="sub", diff=planned, files=files, message="m"
+            )
+        )
+
+
+def _gitlink_commit(repo: Path, path: str) -> tuple[str, str]:
+    """A commit on HEAD adding a submodule entry (gitlink) at `path`, made with
+    plumbing; returns `(base, commit)`."""
+
+    async def build() -> tuple[str, str]:
+        base = (await run_git(["rev-parse", "HEAD"], cwd=repo)).strip()
+        index = {"GIT_INDEX_FILE": str(repo / ".git" / "test-index")}
+        await run_git(["read-tree", base], cwd=repo, env=index)
+        await run_git(
+            ["update-index", "--add", "--cacheinfo", f"160000,{base},{path}"], cwd=repo, env=index
+        )
+        tree = (await run_git(["write-tree"], cwd=repo, env=index)).strip()
+        commit = await run_git(
+            [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "commit-tree",
+                tree,
+                "-p",
+                base,
+                "-m",
+                "g",
+            ],
+            cwd=repo,
+        )
+        return base, commit.strip()
+
+    return asyncio.run(build())
+
+
+def test_commit_from_diff_refuses_a_gitlink(git_repo: Path) -> None:
+    base, with_gitlink = _gitlink_commit(git_repo, "sub/vendored")
+    # Git's own diff of a real gitlink, so the commit's diff matches the plan exactly.
+    planned = _committed_diff(git_repo / "sub", base, with_gitlink)
+    assert "new file mode 160000" in planned
+
+    with pytest.raises(SandboxError, match=r"not a regular file: sub/vendored \(mode 160000"):
+        asyncio.run(
+            commit_from_diff(
+                git_repo, base=base, prefix="sub", diff=planned, files=["vendored"], message="m"
+            )
+        )
+
+
+@pytest.mark.parametrize("bad", ["../a.py", "/etc/passwd", "sub/./a.py", ""])
+def test_commit_from_diff_refuses_a_file_name_that_is_not_a_plain_path(
+    git_repo: Path, bad: str
+) -> None:
+    with pytest.raises(SandboxError, match="not a plain relative path"):
+        asyncio.run(
+            commit_from_diff(
+                git_repo, base="HEAD", prefix="sub", diff="x", files=[bad], message="m"
+            )
+        )
+
+
+def test_commit_from_diff_refuses_a_diff_that_does_not_apply(git_repo: Path) -> None:
+    def edit(root: Path) -> None:
+        (root / "sub" / "a.py").write_text("x = 2\n", encoding="utf-8")
+
+    _, planned, files = _plan(git_repo, edit)
+    moved = _commit_files(git_repo, {"sub/a.py": "x = 10\n"})  # the context no longer matches
+
+    with pytest.raises(SandboxError, match="the plan's diff does not apply"):
+        asyncio.run(
+            commit_from_diff(
+                git_repo, base=moved, prefix="", diff=planned, files=files, message="m"
+            )
+        )
+    with pytest.raises(SandboxError, match="the plan's diff does not apply"):
+        asyncio.run(
+            commit_from_diff(git_repo, base=moved, prefix="", diff="", files=files, message="m")
+        )
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "--- a/../top.py\n+++ b/../top.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n",
+        "new file mode 100644\n--- /dev/null\n+++ b/../new.py\n@@ -0,0 +1 @@\n+n = 1\n",
+    ],
+)
+def test_commit_from_diff_refuses_a_diff_path_outside_the_prefix(
+    git_repo: Path, header: str
+) -> None:
+    _commit_files(git_repo, {"top.py": "x = 1\n"})
+    name = "top.py" if "top.py" in header else "new.py"
+    escaping = f"diff --git a/../{name} b/../{name}\n{header}"
+
+    with pytest.raises(SandboxError, match="the plan's diff does not apply"):
+        asyncio.run(
+            commit_from_diff(
+                git_repo, base="HEAD", prefix="sub", diff=escaping, files=["a.py"], message="m"
+            )
+        )
+
+
+def test_commit_from_diff_applies_whitespace_exactly(git_repo: Path) -> None:
+    # Trailing whitespace and a missing final newline must survive as planned, and context
+    # must match exactly, whatever `apply.*` whitespace settings the checkout configures.
+    asyncio.run(run_git(["config", "apply.whitespace", "fix"], cwd=git_repo))
+    asyncio.run(run_git(["config", "apply.ignoreWhitespace", "change"], cwd=git_repo))
+
+    def edit(root: Path) -> None:
+        (root / "sub" / "a.py").write_text("x = 1   \n\ty = 2 \t\nz = 3", encoding="utf-8")
+
+    base, planned, files = _plan(git_repo, edit)
+
+    sha = asyncio.run(
+        commit_from_diff(git_repo, base=base, prefix="", diff=planned, files=files, message="m")
+    )
+
+    assert _show(git_repo, sha, "sub/a.py") == "x = 1   \n\ty = 2 \t\nz = 3"
+    assert _committed_diff(git_repo, base, sha) == planned
+    loose = "--- a/sub/a.py\n+++ b/sub/a.py\n@@ -1 +1 @@\n-x  =  1\n+x = 2\n"
+    with pytest.raises(SandboxError, match="the plan's diff does not apply"):
+        asyncio.run(
+            commit_from_diff(git_repo, base=base, prefix="", diff=loose, files=files, message="m")
+        )
+
+
+def test_commit_from_diff_leaves_head_and_refs_alone(git_repo: Path) -> None:
+    def edit(root: Path) -> None:
+        (root / "sub" / "a.py").write_text("x = 2\n", encoding="utf-8")
+
+    base, planned, files = _plan(git_repo, edit)
+
+    def state() -> list[str]:
+        return [
+            asyncio.run(run_git(args, cwd=git_repo))
+            for args in (
+                ["rev-parse", "HEAD"],
+                ["for-each-ref"],
+                ["status", "--porcelain", "--untracked-files=all"],
+                ["ls-files", "--stage"],
+                ["worktree", "list", "--porcelain"],
+            )
+        ]
+
+    before = state()
+    sha = asyncio.run(
+        commit_from_diff(git_repo, base=base, prefix="", diff=planned, files=files, message="m")
+    )
+
+    assert state() == before
+    assert sha not in "".join(before)
+
+
+def test_commit_from_diff_is_authored_by_the_bot_and_unsigned(git_repo: Path) -> None:
+    asyncio.run(run_git(["config", "commit.gpgsign", "true"], cwd=git_repo))
+
+    def edit(root: Path) -> None:
+        (root / "sub" / "a.py").write_text("x = 2\n", encoding="utf-8")
+
+    base, planned, files = _plan(git_repo, edit)
+    sha = asyncio.run(
+        commit_from_diff(git_repo, base=base, prefix="", diff=planned, files=files, message="m")
+    )
+
+    shown = asyncio.run(run_git(["log", "-1", "--format=%an <%ae>|%G?|%B", sha], cwd=git_repo))
+    assert shown.strip() == "apimend <apimend@localhost>|N|m"
+
+
+def test_file_at_reads_a_commit_whole_and_strictly(git_repo: Path) -> None:
+    big = "x = 1\n" * 300_000  # larger than the default output cap
+    sha = _commit_files(git_repo, {"sub/big.py": big})
+    (git_repo / "sub" / "latin.py").write_bytes(b"# -*- coding: latin-1 -*-\nk = '\xe9'\n")
+    latin = _commit_files(git_repo, {})
+
+    assert asyncio.run(file_at(git_repo, sha, "sub/a.py")) == "x = 1\n"
+    assert asyncio.run(file_at(git_repo, sha, "sub/big.py")) == big
+    assert asyncio.run(file_at(git_repo, sha, "sub/missing.py")) is None
+    with pytest.raises(UnicodeDecodeError):
+        asyncio.run(file_at(git_repo, latin, "sub/latin.py"))
+    with pytest.raises(SandboxError, match="unknown revision"):
+        asyncio.run(file_at(git_repo, "0" * 40, "sub/a.py"))
+
+
+def test_file_at_refuses_an_entry_that_is_not_a_regular_file(git_repo: Path) -> None:
+    (git_repo / "sub" / "link.py").symlink_to("a.py")
+    with_link = _commit_files(git_repo, {})
+    _, with_gitlink = _gitlink_commit(git_repo, "sub/vendored.py")
+
+    for rev, path in [
+        (with_link, "sub/link.py"),
+        (with_gitlink, "sub/vendored.py"),
+        (with_link, "sub"),
+    ]:
+        with pytest.raises(NotARegularFileError, match="not a regular file"):
+            asyncio.run(file_at(git_repo, rev, path))
+
+
+def test_file_at_raises_when_the_blob_is_missing(git_repo: Path) -> None:
+    # As in a partial clone: the tree names the file, but its content isn't there.
+    sha = _commit_files(git_repo, {"sub/only_here.py": "unique = 'only here'\n"})
+    blob = asyncio.run(run_git(["rev-parse", f"{sha}:sub/only_here.py"], cwd=git_repo)).strip()
+    (git_repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+
+    with pytest.raises(SandboxError, match="cat-file"):
+        asyncio.run(file_at(git_repo, sha, "sub/only_here.py"))
+
+
+def test_run_command_feeds_input_on_stdin(tmp_path: Path) -> None:
+    code = "import sys; sys.stdout.write(sys.stdin.read().upper())"
+    data = b"abc\n" * 100_000  # more than a pipe buffer holds
+
+    result = asyncio.run(
+        run_command([PY, "-c", code], cwd=tmp_path, input=data, max_output_bytes=len(data))
+    )
+
+    assert result.returncode == 0
+    assert result.stdout == data.decode().upper()
 
 
 # --- what a command leaves behind (Linux: apimend becomes a child subreaper) ---

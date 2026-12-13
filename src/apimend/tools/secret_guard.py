@@ -35,8 +35,10 @@ Violation details name files, line numbers, rules and env-var *names*; never a v
 from __future__ import annotations
 
 import ast
+import posixpath
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -44,7 +46,7 @@ from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from apimend.errors import SecretGuardError
+from apimend.errors import NotARegularFileError, SecretGuardError
 from apimend.tools import sandbox
 
 SecretRule = Literal[
@@ -330,12 +332,18 @@ def _references(lines: list[str]) -> Counter[str]:
     return names
 
 
+def is_secret_config(name: str) -> bool:
+    """Whether a file named `name` (its last path component) is secret configuration:
+    it matches one of `SECRET_CONFIG_PATTERNS`, case ignored."""
+    return any(fnmatchcase(name.lower(), p) for p in SECRET_CONFIG_PATTERNS)
+
+
 def _secret_config_path(file: _FileDiff) -> str | None:
     """The first of the file's names (old or new) that is secret configuration."""
     changed = [text for _, text in file.added] + file.removed
     for name in file.paths:
         path = PurePosixPath(name)
-        if any(fnmatchcase(path.name.lower(), p) for p in SECRET_CONFIG_PATTERNS):
+        if is_secret_config(path.name):
             return name
         in_workflows = tuple(p.lower() for p in path.parts[:2]) == (".github", "workflows")
         # Any mention of the `secrets` context, including `toJSON(secrets)`.
@@ -1062,6 +1070,35 @@ async def find_worktree_violations(root: Path, files: list[str]) -> list[SecretV
                 SecretViolation(
                     file=file, rule="uninspectable_change", detail="cannot read the file as UTF-8"
                 )
+            )
+            continue
+        violations += find_python_violations(file, before, after)
+    return violations
+
+
+async def find_commit_violations(
+    git_root: Path, *, base: str, head: str, prefix: str, files: Sequence[str]
+) -> list[SecretViolation]:
+    """`find_python_violations` for every Python file in `files` (relative to `prefix`,
+    the repo directory inside `git_root`), comparing its version at commit `base` with
+    the one at commit `head`. A file that can't be read as UTF-8, or that is not a regular
+    file on either side, fails closed; a git failure raises `SandboxError`."""
+    violations: list[SecretViolation] = []
+    for file in files:
+        if not file.endswith(".py"):
+            continue
+        path = posixpath.join(prefix, file)
+        try:
+            before = await sandbox.file_at(git_root, base, path)
+            after = await sandbox.file_at(git_root, head, path)
+        except (UnicodeDecodeError, NotARegularFileError) as exc:
+            detail = (
+                "cannot read the file as UTF-8"
+                if isinstance(exc, UnicodeDecodeError)
+                else "not a regular file (a symlink, a submodule or a directory)"
+            )
+            violations.append(
+                SecretViolation(file=file, rule="uninspectable_change", detail=detail)
             )
             continue
         violations += find_python_violations(file, before, after)

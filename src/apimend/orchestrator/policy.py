@@ -69,6 +69,19 @@ def _trust_cap(event: ChangeEvent) -> tuple[Action, str]:
     return "pr", f"trust tier `{event.provenance}`"
 
 
+def trust_cap(event: ChangeEvent) -> Action:
+    """The cap of the event's trust tier alone: the release's, the same for every change."""
+    return _trust_cap(event)[0]
+
+
+def manifest_cap(event: ChangeEvent) -> Action:
+    """The most a change can get from its manifest alone: its fixability, its kind's
+    ceiling and the trust tier. Publish recomputes it without trusting prepare."""
+    kind_cap = _kind_cap(event)
+    caps = [_fixability_cap(event), *([kind_cap] if kind_cap else []), _trust_cap(event)]
+    return most_conservative(cap for cap, _reason in caps)
+
+
 def _llm_cap(event: ChangeEvent, patch: Patch | None, llm_found: bool) -> tuple[Action, str]:
     """A release has one PR, so any LLM edit in the patch makes every change in it a
     draft, even one whose own sites only a codemod touched."""

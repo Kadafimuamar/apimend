@@ -8,11 +8,11 @@ from watcher_fakes import CHANGELOG, inputs, oasdiff_entries
 
 from apimend.agents import watcher
 from apimend.agents.watcher import (
-    StaticWatcher,
     _clean_transform,  # pyright: ignore[reportPrivateUsage]
     _deterministic,  # pyright: ignore[reportPrivateUsage]
     _spec,  # pyright: ignore[reportPrivateUsage]
     draft_skeleton,
+    event_for,
     slug,
 )
 from apimend.errors import ManifestError
@@ -374,7 +374,7 @@ def test_star_target_becomes_any_operation() -> None:
         }
     )
 
-    event = StaticWatcher(manifest)._event(change)  # pyright: ignore[reportPrivateUsage]
+    event = event_for(manifest, change)
 
     assert event.operation == AnyOperation()
 
@@ -424,7 +424,7 @@ def test_sdk_target_becomes_sdk_ref() -> None:
         }
     )
 
-    event = StaticWatcher(manifest)._event(change)  # pyright: ignore[reportPrivateUsage]
+    event = event_for(manifest, change)
 
     assert event.operation == SdkRef(symbols=("acmepay.Charge.create",))
     assert event.sdk_symbols == ["acmepay.Charge.create"]

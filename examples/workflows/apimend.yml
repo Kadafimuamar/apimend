@@ -1,6 +1,10 @@
 # Copy to .github/workflows/apimend.yml in the repository apimend should keep current.
 # Repository setting needed for draft PRs: Settings → Actions → General →
 # "Allow GitHub Actions to create and approve pull requests".
+#
+# Two jobs. `prepare` runs your repo's code (its tests run during verification) with a
+# read-only token and the model keys, and uploads a plan. `publish` holds the write token,
+# runs none of your code, re-checks the plan and opens the PRs and issues.
 name: apimend
 
 on:
@@ -8,12 +12,8 @@ on:
     - cron: "0 6 * * *"  # daily
   workflow_dispatch:
 
-# Only what apimend needs: push its branch and the apimend/state memory branch, open PRs
-# and issues.
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+# Each job states its own permissions.
+permissions: {}
 
 # One run at a time, so two runs never race to open the same PR.
 concurrency:
@@ -21,28 +21,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  apimend:
+  prepare:
     runs-on: ubuntu-latest
+    # Read-only: the repo's code can run in this job, so nothing here can write to GitHub.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Keep the token out of .git/config, where the repo's tests could read it.
-          # apimend passes it to git itself, only for its own push.
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           enable-cache: false
       - name: Install the repo's own environment (its tests run during verification)
         run: uv sync --locked
-      # Third-party actions are pinned to commit SHAs (this job can push and open PRs);
-      # let Dependabot or Renovate update the pins. Pin apimend to a release tag, or better
-      # its commit SHA.
+      # Third-party actions are pinned to commit SHAs; let Dependabot or Renovate update
+      # the pins. Pin apimend to a release tag, or better its commit SHA.
       - uses: manohosnyy/apimend@v0.1.0
         with:
+          command: prepare
           manifest: apimend/acmepay-2026-11-01.yaml
           spec: apimend/openapi-2026-05-01.json
           to-spec: apimend/openapi-2026-11-01.json
           # Model keys (needed for LLM roles; see .apimend.yml `models`): pass them here,
-          # never in this step's `env:`, where the repo's tests could read them.
+          # never in this step's `env:`, where the repo's tests could read them. They stay
+          # in this job, so use dedicated keys with a spend cap.
           # model-env: |
           #   OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-latest
+    # The write token lives only here. This job has no checkout of its own, no setup of
+    # your environment and no model keys: the action downloads the plan, checks it out at
+    # the run's commit without credentials, and opens what the plan allows.
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      # Give publish the same manifest as prepare, and the same working-directory and config
+      # inputs if you set any. Paths are relative to the repository root (checked out at the
+      # workspace root). Publish refuses a plan that names a different manifest.
+      - uses: manohosnyy/apimend@v0.1.0
+        with:
+          command: publish
+          manifest: apimend/acmepay-2026-11-01.yaml

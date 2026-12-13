@@ -1,7 +1,8 @@
 """An in-memory GitHub REST API for tests, served through `httpx.MockTransport`.
 
 Covers the issues/pulls endpoints apimend delivers through, PR comment listings,
-collaborator permissions (write unless `set_permission` says otherwise), and a
+collaborator permissions (write unless `set_permission` says otherwise), the compare
+endpoint (`set_compare`; 404 otherwise), and a
 small Git Data API (trees, commits, refs, contents) backed by an in-memory object store,
 where a ref moves with `force: false` only as a fast-forward, like GitHub.
 """
@@ -65,6 +66,8 @@ class FakeGitHub:
     # Request paths as sent, still percent-encoded (`calls` holds them decoded).
     raw_paths: list[str] = field(default_factory=list[str])
     _failures_left: int = 0
+    # (base, head) -> the compare status; a pair not listed answers 404.
+    _compare: dict[tuple[str, str], str] = field(default_factory=dict[tuple[str, str], str])
 
     @property
     def transport(self) -> httpx.MockTransport:
@@ -77,6 +80,10 @@ class FakeGitHub:
         `times` such requests in a row."""
         self._failure = (status, message, on)
         self._failures_left = times
+
+    def set_compare(self, base: str, head: str, status: str) -> None:
+        """What `GET /compare/{base}...{head}` answers as `status`."""
+        self._compare[(base, head)] = status
 
     def set_permission(
         self, login: str, permission: str | int | object, *, role_name: str | None = None
@@ -246,6 +253,10 @@ class FakeGitHub:
         match = re.fullmatch(rf"{base}/pulls/(\d+)", path)
         if request.method == "GET" and match:
             return self._pull(int(match.group(1)))
+        match = re.fullmatch(rf"{base}/compare/(.+?)\.\.\.(.+)", path)
+        if request.method == "GET" and match:
+            status = self._compare.get((match.group(1), match.group(2)))
+            return _not_found() if status is None else httpx.Response(200, json={"status": status})
         match = re.fullmatch(rf"{base}/collaborators/([^/]+)/permission", path)
         if request.method == "GET" and match:
             return self._permission(match.group(1))

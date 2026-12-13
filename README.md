@@ -66,18 +66,36 @@ A version is the provider's API version (Stripe `info.version`, GitHub's API dat
 
 ## GitHub Action
 
-Copy [`examples/workflows/apimend.yml`](examples/workflows/apimend.yml) to `.github/workflows/` in the repository to keep current, and put the manifest in the repository, plus both specs unless the manifest pins them (`spec` / `to-spec` inputs). Enable *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*. The example pins `manohosnyy/apimend@v0.1.0`, which resolves once that release is published; until then pin a commit SHA. Optional `.apimend.yml`:
+Copy [`examples/workflows/apimend.yml`](examples/workflows/apimend.yml) to `.github/workflows/` in the repository to keep current, and put the manifest in the repository, plus both specs unless the manifest pins them (`spec` / `to-spec` inputs). Enable *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*. The example pins `manohosnyy/apimend@v0.1.0`, which resolves once that release is published; until then pin a commit SHA.
+
+The workflow has two jobs, and each holds one kind of secret:
+
+- `prepare` runs your repository's code (its tests run during verification). It gets a **read-only** token (`contents`, `pull-requests` and `issues`: read) and the model keys. It fixes and verifies, then uploads a plan as a one-day artifact.
+- `publish` gets the **write** token (`contents`, `pull-requests` and `issues`: write) and no model keys. It runs none of your code: it downloads the plan, checks it against a fresh checkout of the run's commit, and opens the PRs and issues. It refuses a plan that does not pass its checks. Give it the same `manifest` input as `prepare` (it refuses a plan that names another manifest), and the same `working-directory` and `config` inputs if you set any. These inputs are relative to the repository root: check the repository out at the workspace root (no `path:` on `actions/checkout`), or `prepare` refuses before doing any work.
+
+So code in your repository or its dependencies can reach the model keys, but not the write token. Use dedicated model keys with a spend cap. This holds when each job gets a fresh machine, as on GitHub-hosted runners or ephemeral self-hosted runners. On a persistent self-hosted runner, files or processes your code leaves behind in `prepare` can still be there when `publish` runs on the same machine with the write token.
+
+The plan artifact is named after the run attempt, and `publish` accepts only a plan from its own attempt. To retry a failed run, use *Re-run all jobs*: re-running only the failed `publish` job finds no plan for the new attempt and fails. `command: run` is gone from the Action (`apimend run` still works locally and in one process).
+
+A few things follow from `publish` reading only a fresh checkout of the run's commit:
+
+- Commit the manifest (unless you use a bundled registry id) and `.apimend.yml` at that commit: `publish` reads both from its checkout, not from the `prepare` job's files.
+- `prepare` runs only on the default branch's latest commit. If the default branch moved after the run was triggered, it refuses; re-run the workflow.
+- `publish` can't commit a change to a `.py` file that `.gitattributes` marks binary (`binary` or `-diff`): the plan's diff has no text for it, so `publish` refuses the plan.
+
+Optional `.apimend.yml`:
 
 ```yaml
 version: 1
 autonomy: draft_pr   # report | issue | draft_pr | pr  (apimend never merges)
 ```
 
-Model keys for LLM roles go in the action's `model-env` input, one `NAME=value` per line, never in the step's `env:`:
+Model keys for LLM roles go in the `prepare` step's `model-env` input (the `publish` job refuses any), one `NAME=value` per line, never in the step's `env:`:
 
 ```yaml
       - uses: manohosnyy/apimend@<sha>
         with:
+          command: prepare
           manifest: apimend/acme-2026-11-01.yaml
           model-env: |
             OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
@@ -88,7 +106,7 @@ The repo's tests run during verification, as the same user as apimend. A key in 
 
 Repo memory lives on the orphan branch `apimend/state` (`memory.json`), committed through the API once per run:
 
-- The job needs `contents: write` for that branch too. If the token can't write it (a 403 on save), the run fails after its PRs and issues were opened; they carry their metadata, so the next run with a writable token rebuilds memory from them.
+- The `publish` job writes it, so it needs `contents: write`. If the token can't write it (a 403 on save), the run fails after its PRs and issues were opened; they carry their metadata, so the next run with a writable token rebuilds memory from them.
 - With a personal access token instead of `GITHUB_TOKEN`, the state-branch commits trigger `on: push` workflows. Add `branches-ignore: [apimend/state]` to those workflows' `push` trigger.
 - A branch ruleset or protection rule covering `apimend/state` rejects the ref update; the job summary then shows "memory: not saved after 3 conflicts". Exclude `apimend/state` from rulesets.
 

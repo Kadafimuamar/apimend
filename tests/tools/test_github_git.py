@@ -237,6 +237,7 @@ def test_push_commit_failure_message_never_contains_the_token(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         failed = any(a.startswith("--force-with-lease") for a in argv)
         return CommandResult(
@@ -273,6 +274,7 @@ def test_fetch_refs_failure_message_never_contains_the_token(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         failed = "fetch" in argv and "GIT_CONFIG_VALUE_1" in (env or {})
         return CommandResult(
@@ -301,6 +303,7 @@ def test_fetch_and_push_never_put_the_token_in_argv(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         seen.append((tuple(argv), cwd, dict(env or {})))
         return CommandResult(argv=tuple(argv), returncode=0, stdout="c" * 40 + "\n", stderr="")
@@ -361,6 +364,7 @@ def test_fetch_into_the_checkout_runs_isolated(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         seen.append((tuple(argv), cwd, dict(env or {})))
         return CommandResult(argv=tuple(argv), returncode=0, stdout="c" * 40 + "\n", stderr="")
@@ -400,11 +404,12 @@ def _record_copy_configs(monkeypatch: pytest.MonkeyPatch, checkout: Path) -> dic
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         path = (env or {}).get("GIT_CONFIG_GLOBAL")
         if cwd == checkout and path and path != os.devnull:
             configs[path] = Path(path).read_text()
-        return await inner(argv, cwd=cwd, timeout=timeout, env=env)
+        return await inner(argv, cwd=cwd, timeout=timeout, env=env, **kwargs)
 
     monkeypatch.setattr(sandbox, "run_command", wrapper)
     return configs
@@ -446,6 +451,7 @@ def _capture_all(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         seen.append((tuple(argv), cwd, dict(env or {})))
         return CommandResult(argv=tuple(argv), returncode=0, stdout="c" * 40 + "\n", stderr="")
@@ -499,6 +505,7 @@ def test_staging_transfers_get_the_long_timeout(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         timeouts.append((tuple(argv), timeout))
         return CommandResult(argv=tuple(argv), returncode=0, stdout="c" * 40 + "\n", stderr="")
@@ -535,10 +542,11 @@ def test_a_planted_init_template_never_reaches_the_staging_repo(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         if "GIT_CONFIG_VALUE_1" in (env or {}):  # the authenticated command
             configs.append((cwd / "config").read_text())
-        return await real(argv, cwd=cwd, timeout=timeout, env=env)
+        return await real(argv, cwd=cwd, timeout=timeout, env=env, **kwargs)
 
     monkeypatch.setattr(sandbox, "run_command", spy)
 
@@ -563,6 +571,7 @@ def test_a_protected_branch_rejection_is_not_a_moved_branch(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         failed = any(a.startswith("--force-with-lease") for a in argv)
         stderr = (
@@ -627,10 +636,11 @@ def test_a_planted_global_hook_never_runs_in_the_staging_repo(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         if "GIT_CONFIG_VALUE_1" in (env or {}):  # the authenticated command, in staging
             configs.append((cwd / "config").read_text())
-        return await real(argv, cwd=cwd, timeout=timeout, env=env)
+        return await real(argv, cwd=cwd, timeout=timeout, env=env, **kwargs)
 
     monkeypatch.setattr(sandbox, "run_command", spy)
 
@@ -677,10 +687,11 @@ def test_token_bearing_git_never_runs_a_planted_git(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         if env and "GIT_CONFIG_VALUE_1" in env:
             envs.append(dict(env))
-        return await real(argv, cwd=cwd, timeout=timeout, env=env)
+        return await real(argv, cwd=cwd, timeout=timeout, env=env, **kwargs)
 
     monkeypatch.setattr(sandbox, "run_command", spy)
     asyncio.run(
@@ -760,10 +771,11 @@ def _spy_token_configs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         if "GIT_CONFIG_VALUE_1" in (env or {}):  # the authenticated command, in staging
             configs.append((cwd / "config").read_text())
-        return await real(argv, cwd=cwd, timeout=timeout, env=env)
+        return await real(argv, cwd=cwd, timeout=timeout, env=env, **kwargs)
 
     monkeypatch.setattr(sandbox, "run_command", spy)
     return configs
@@ -834,12 +846,13 @@ def _tamper_before_token(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         if "GIT_CONFIG_VALUE_1" in (env or {}):
             ran.append(tuple(argv))
         if "init" in argv:
             stagings.append(Path(argv[-1]))
-        return await real(argv, cwd=cwd, timeout=timeout, env=env)
+        return await real(argv, cwd=cwd, timeout=timeout, env=env, **kwargs)
 
     def exec_path() -> str:  # read while the token environment is built
         tamper(stagings[-1])

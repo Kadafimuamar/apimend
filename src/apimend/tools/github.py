@@ -400,6 +400,26 @@ class GitHubClient:
         response = await self._request("GET", f"/repos/{self._repo}")
         return str(cast(dict[str, Any], response.json())["default_branch"])
 
+    async def compare_status(self, base: str, head: str) -> str | None:
+        """How `head` relates to `base` per GitHub's compare API (`ahead`, `behind`,
+        `identical` or `diverged`), or None if GitHub knows no such commit. A GET only."""
+        response = await self._request(
+            "GET",
+            f"/repos/{self._repo}/compare/{quote(base, safe='')}...{quote(head, safe='/')}"
+            "?per_page=1",
+            ok_statuses=frozenset({404}),
+        )
+        if response.status_code == 404:
+            return None
+        try:
+            data: object = response.json()
+        except ValueError:
+            data = None
+        status = cast(dict[str, Any], data).get("status") if isinstance(data, dict) else None
+        if not isinstance(status, str):
+            raise GitHubError("GitHub's compare answer has no status")
+        return status
+
     async def open_pull_request(
         self, *, head: str, base: str, title: str, body: str, draft: bool
     ) -> CreatedItem:

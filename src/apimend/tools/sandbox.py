@@ -19,15 +19,15 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator, Collection, Generator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from apimend.errors import SandboxError
+from apimend.errors import NotARegularFileError, SandboxError
 from apimend.log import get_logger
 
 _log = get_logger("apimend.tools.sandbox")
@@ -81,6 +81,8 @@ class CommandResult(BaseModel):
     returncode: int
     stdout: str
     stderr: str
+    # stdout lost its start to `max_output_bytes`: what is left is not the whole output.
+    truncated: bool = False
 
 
 def _trusted_real(path: str, *, directory: bool = False) -> str | None:
@@ -241,15 +243,33 @@ def _child_env(extra: Mapping[str, str] | None) -> dict[str, str]:
     return env
 
 
-async def _tail(stream: asyncio.StreamReader | None, limit: int) -> str:
+async def _tail(
+    stream: asyncio.StreamReader | None, limit: int, errors: str = "replace"
+) -> tuple[str, bool]:
+    """The last `limit` bytes of `stream`, and whether anything before them was dropped."""
     if stream is None:
-        return ""
+        return "", False
     buf = bytearray()
+    cut = False
     while chunk := await stream.read(_CHUNK):
         buf += chunk
         if len(buf) > limit:
             del buf[: len(buf) - limit]
-    return buf.decode("utf-8", errors="replace")
+            cut = True
+    return buf.decode("utf-8", errors=errors), cut
+
+
+async def _feed(stream: asyncio.StreamWriter | None, data: bytes) -> None:
+    """Write `data` to a child's stdin and close it. A child that exits without reading
+    it all breaks the pipe: its exit status, not this write, reports the failure."""
+    if stream is None:
+        return
+    with suppress(BrokenPipeError, ConnectionResetError):
+        stream.write(data)
+        await stream.drain()
+    stream.close()
+    with suppress(BrokenPipeError, ConnectionResetError):
+        await stream.wait_closed()
 
 
 def _kill_group(proc: asyncio.subprocess.Process) -> None:
@@ -402,9 +422,16 @@ async def run_command(
     timeout: float = DEFAULT_TIMEOUT,
     env: Mapping[str, str] | None = None,
     max_output_bytes: int = MAX_OUTPUT_BYTES,
+    input: bytes | None = None,
+    stdout_errors: Literal["replace", "strict"] = "replace",
 ) -> CommandResult:
     """Run `argv` (no shell). A non-zero exit is returned; a timeout or a missing
-    executable raises `SandboxError`. Each stream keeps its last `max_output_bytes`."""
+    executable raises `SandboxError`. Each stream keeps its last `max_output_bytes`
+    (`truncated` says whether stdout lost anything).
+
+    `input` is written to the command's stdin (otherwise stdin is empty). Output is read
+    as UTF-8 with replacement; with `stdout_errors="strict"`, stdout that is not UTF-8
+    raises `UnicodeDecodeError`."""
     global _spawning
     args = tuple(argv)
     if args and args[0] == "git":
@@ -416,7 +443,7 @@ async def run_command(
             *args,
             cwd=cwd,
             env=_child_env(env),
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL if input is None else asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
@@ -432,10 +459,12 @@ async def run_command(
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
-    tails = [
-        asyncio.ensure_future(_tail(proc.stdout, max_output_bytes)),
-        asyncio.ensure_future(_tail(proc.stderr, max_output_bytes)),
-    ]
+    stdout = asyncio.ensure_future(_tail(proc.stdout, max_output_bytes, stdout_errors))
+    stderr = asyncio.ensure_future(_tail(proc.stderr, max_output_bytes))
+    # The pipes to wait for: both outputs, and stdin while `input` is written to it.
+    tails: list[asyncio.Future[Any]] = [stdout, stderr]
+    if input is not None:
+        tails.append(asyncio.ensure_future(_feed(proc.stdin, input)))
 
     async def abort() -> None:
         # Nothing here waits without a bound: a descendant that escaped the group and
@@ -484,11 +513,13 @@ async def run_command(
                 await _reap_orphans(_live_pids)
             _, pending = await asyncio.wait(tails, timeout=max(deadline - loop.time(), 0))
             if not pending:
+                out, cut = stdout.result()
                 return CommandResult(
                     argv=args,
                     returncode=proc.returncode,
-                    stdout=tails[0].result(),
-                    stderr=tails[1].result(),
+                    stdout=out,
+                    stderr=stderr.result()[0],
+                    truncated=cut,
                 )
     except BaseException:  # includes cancellation
         await abort()
@@ -504,12 +535,41 @@ async def run_git(
     cwd: Path,
     timeout: float = DEFAULT_TIMEOUT,
     env: Mapping[str, str] | None = None,
+    input: bytes | None = None,
+    max_output_bytes: int = MAX_OUTPUT_BYTES,
 ) -> str:
     """Run git; raise `SandboxError` with git's stderr on failure. Returns stdout."""
-    result = await run_command(["git", *args], cwd=cwd, timeout=timeout, env=env)
+    result = await run_command(
+        ["git", *args],
+        cwd=cwd,
+        timeout=timeout,
+        env=env,
+        input=input,
+        max_output_bytes=max_output_bytes,
+    )
     if result.returncode != 0:
-        command = next((a for a in args if not a.startswith("-") and "=" not in a), "")
-        raise SandboxError(f"git {command} failed: {result.stderr.strip()}".replace("  ", " "))
+        raise _git_error(args, result)
+    return result.stdout
+
+
+def _git_error(args: Sequence[str], result: CommandResult) -> SandboxError:
+    command = next((a for a in args if not a.startswith("-") and "=" not in a), "")
+    return SandboxError(f"git {command} failed: {result.stderr.strip()}".replace("  ", " "))
+
+
+_TOO_LARGE = "git output too large to check; nothing was committed"
+
+
+async def _git_whole(
+    args: Sequence[str], *, cwd: Path, env: Mapping[str, str] | None = None, limit: int
+) -> str:
+    """`run_git` for output a commit is checked against: output longer than `limit`
+    raises `SandboxError`, since a list or diff missing its start could hide a path."""
+    result = await run_command(["git", *args], cwd=cwd, env=env, max_output_bytes=limit)
+    if result.returncode != 0:
+        raise _git_error(args, result)
+    if result.truncated:
+        raise SandboxError(_TOO_LARGE)
     return result.stdout
 
 
@@ -582,10 +642,13 @@ async def worktree(repo: Path, ref: str = "HEAD") -> AsyncGenerator[Worktree, No
         await remove_worktree(wt)
 
 
-# Fixed prefixes and no textconv: the output must not depend on the user's git config,
-# so the working-tree diff and the staged diff of the same change compare equal.
+# Fixed prefixes, no textconv and no rename detection: the output must not depend on the
+# user's git config, so the working-tree diff and the staged diff of the same change
+# compare equal, and a rename is a delete plus an add, both paths listed (`files_since`,
+# `changed_files`), the same in prepare and in publish's `commit_from_diff`.
 _DIFF_OPTIONS = (
     "--no-color",
+    "--no-renames",
     "--no-ext-diff",
     "--no-textconv",
     "--src-prefix=a/",
@@ -612,7 +675,9 @@ async def diff_since(repo_dir: Path, base: str) -> str:
 async def files_since(repo_dir: Path, base: str) -> list[str]:
     """Files (relative to `repo_dir`) whose working-tree content differs from `base`."""
     sha = await resolve_commit(repo_dir, base)
-    out = await run_git(["diff", "--name-only", "--relative", "-z", sha, "--"], cwd=repo_dir)
+    out = await run_git(
+        ["diff", "--name-only", "--no-renames", "--relative", "-z", sha, "--"], cwd=repo_dir
+    )
     return sorted(name for name in out.split("\0") if name)
 
 
@@ -639,6 +704,44 @@ async def file_at_head(repo_dir: Path, file: str) -> str | None:
     return result.stdout
 
 
+async def file_at(git_root: Path, rev: str, path: str) -> str | None:
+    """`path` (relative to `git_root`) as committed at `rev`, for a guard that compares
+    two commits: None only when `rev` has no entry at `path`.
+
+    Fails closed: an entry that is not a regular file (a symlink, a submodule, a
+    directory) raises `NotARegularFileError`, any git failure (an unknown `rev`, a
+    missing object) `SandboxError`, and content that is not UTF-8 `UnicodeDecodeError`.
+    Unlike `file_at_head`, the file is read whole."""
+    sha = await resolve_commit(git_root, rev)
+    listing = await run_git(
+        ["--literal-pathspecs", "ls-tree", "-l", "-z", sha, "--", path], cwd=git_root
+    )
+    entries = [entry for entry in listing.split("\0") if entry]
+    if not entries:
+        return None
+    meta, _, name = entries[0].partition("\t")
+    fields = meta.split()
+    if len(entries) != 1 or name != path or len(fields) != 4:
+        raise SandboxError(f"git ls-tree listed something other than {path!r} at {rev}")
+    mode, _, oid, size = fields
+    if mode not in ("100644", "100755"):
+        raise NotARegularFileError(f"{path} is not a regular file at {rev} (mode {mode})")
+    if not size.isdigit():  # `BAD`: the object is missing, as in a partial clone
+        raise SandboxError(f"git cat-file cannot read {path} at {rev}: its object is missing")
+    expected = int(size)
+    result = await run_command(
+        ["git", "cat-file", "blob", oid],
+        cwd=git_root,
+        max_output_bytes=max(expected, 1),
+        stdout_errors="strict",
+    )
+    if result.returncode != 0:
+        raise _git_error(["cat-file"], result)
+    if result.truncated or len(result.stdout.encode("utf-8")) != expected:
+        raise SandboxError(f"git cat-file did not return all of {path} at {rev}")
+    return result.stdout
+
+
 async def reset(repo_dir: Path) -> None:
     """Discard every uncommitted edit to tracked files under `repo_dir`."""
     await run_git(["checkout", "--", "."], cwd=repo_dir)
@@ -646,7 +749,7 @@ async def reset(repo_dir: Path) -> None:
 
 async def changed_files(repo_dir: Path) -> list[str]:
     # -z: raw paths, not C-quoted (which `git add` would not understand).
-    out = await run_git(["diff", "--name-only", "--relative", "-z"], cwd=repo_dir)
+    out = await run_git(["diff", "--name-only", "--no-renames", "--relative", "-z"], cwd=repo_dir)
     return sorted(name for name in out.split("\0") if name)
 
 
@@ -667,6 +770,60 @@ async def check_new_branch(repo: Path, branch: str) -> None:
     await _check_branch(git_root, branch)
 
 
+@contextmanager
+def _private_index() -> Generator[dict[str, str], None, None]:
+    """An environment naming a fresh index file in a temp dir, so the repository's own
+    index (and the worktree it describes) is never read or written."""
+    scratch = Path(tempfile.mkdtemp(prefix="apimend-index-"))
+    try:
+        yield {"GIT_INDEX_FILE": str(scratch / "index")}
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+async def _commit_tree(git_root: Path, tree: str, *, parent: str, message: str) -> str:
+    """A commit of `tree` on `parent`, by the bot and unsigned. Plumbing, not
+    `git commit`: no commit machinery (hooks, signing, config) runs, and no ref points at
+    the commit, so the caller can check it before anything does."""
+    if tree == (await run_git(["rev-parse", f"{parent}^{{tree}}"], cwd=git_root)).strip():
+        raise SandboxError("git commit failed: nothing to commit")
+    return (
+        await run_git(
+            ["-c", "commit.gpgsign=false", "commit-tree", tree, "-p", parent, "-m", message],
+            cwd=git_root,
+            env=_BOT_ENV,
+        )
+    ).strip()
+
+
+async def _committed_change(
+    git_root: Path, repo_dir: Path, base: str, sha: str, *, expected_diff: str
+) -> tuple[str, dict[str, str]]:
+    """What commit `sha` changes against `base`: its diff relative to `repo_dir` (the
+    options of `diff()`), and every path it touches relative to `git_root` (a rename as
+    both names) with its new mode (`000000` once deleted). Both are read whole: output
+    longer than the expected diff (and than `MAX_OUTPUT_BYTES`) is refused, not cut."""
+    limit = max(MAX_OUTPUT_BYTES, len(expected_diff.encode("utf-8")) + 1)
+    committed = await _git_whole(["diff", *_DIFF_OPTIONS, base, sha], cwd=repo_dir, limit=limit)
+    raw = await _git_whole(
+        ["diff-tree", "-r", "-z", "--raw", "--no-renames", base, sha], cwd=git_root, limit=limit
+    )
+    # `:<old mode> <new mode> <old id> <new id> <status>` NUL `<path>` NUL, per path.
+    fields = raw.split("\0")
+    if fields[-1:] == [""]:
+        fields.pop()
+    if len(fields) % 2 or not all(meta.startswith(":") for meta in fields[::2]):
+        raise SandboxError("cannot read the commit's changed paths; nothing was committed")
+    return committed, {
+        path: meta[1:].split(" ")[1] for meta, path in zip(fields[::2], fields[1::2], strict=True)
+    }
+
+
+def _paths_under(prefix: str, files: Sequence[str]) -> set[str]:
+    """`files` (relative to `prefix`) as paths relative to the git root."""
+    return {posixpath.normpath(posixpath.join(prefix, f)) for f in files}
+
+
 async def _commit_verified(
     wt: Worktree, *, files: Sequence[str], expected_diff: str, message: str
 ) -> str:
@@ -681,40 +838,111 @@ async def _commit_verified(
     if head != wt.base_commit:
         raise SandboxError("the worktree HEAD moved after verification; nothing was committed")
     base = wt.base_commit
-    scratch = Path(tempfile.mkdtemp(prefix="apimend-index-"))
-    try:
-        index_env = {"GIT_INDEX_FILE": str(scratch / "index")}
+    limit = max(MAX_OUTPUT_BYTES, len(expected_diff.encode("utf-8")) + 1)
+    with _private_index() as index_env:
         await run_git(["read-tree", base], cwd=wt.root, env=index_env)
         await run_git(
             ["update-index", "--add", "--remove", "--", *files], cwd=wt.repo_dir, env=index_env
         )
-        staged = await run_git(
-            ["diff", "--cached", *_DIFF_OPTIONS, base], cwd=wt.repo_dir, env=index_env
+        staged = await _git_whole(
+            ["diff", "--cached", *_DIFF_OPTIONS, base], cwd=wt.repo_dir, env=index_env, limit=limit
         )
         if staged != expected_diff:
             raise SandboxError("the fixed files changed after verification; nothing was committed")
         tree = (await run_git(["write-tree"], cwd=wt.root, env=index_env)).strip()
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
-    if tree == (await run_git(["rev-parse", f"{base}^{{tree}}"], cwd=wt.root)).strip():
-        raise SandboxError("git commit failed: nothing to commit")
-    # Plumbing, not `git commit`: no commit machinery (hooks, signing, config) runs, and
-    # the commit is checked against the verified change before any ref points at it.
-    sha = (
-        await run_git(
-            ["-c", "commit.gpgsign=false", "commit-tree", tree, "-p", base, "-m", message],
-            cwd=wt.root,
-            env=_BOT_ENV,
-        )
-    ).strip()
-    committed = await run_git(["diff", *_DIFF_OPTIONS, base, sha], cwd=wt.repo_dir)
-    names = await run_git(
-        ["diff-tree", "-r", "-z", "--name-only", "--no-renames", base, sha], cwd=wt.root
+    sha = await _commit_tree(wt.root, tree, parent=base, message=message)
+    committed, changed = await _committed_change(
+        wt.root, wt.repo_dir, base, sha, expected_diff=expected_diff
     )
     prefix = wt.repo_dir.relative_to(wt.root).as_posix()
-    allowed = {posixpath.normpath(posixpath.join(prefix, f)) for f in files}
-    if committed != expected_diff or not {n for n in names.split("\0") if n} <= allowed:
+    if committed != expected_diff or not changed.keys() <= _paths_under(prefix, files):
         raise SandboxError("the commit does not match the verified change; nothing was committed")
+    return sha
+
+
+def _plain_relative(path: str) -> bool:
+    """A relative path with no empty, `.` or `..` component."""
+    return bool(path) and all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+def _refused_path(path: str) -> bool:
+    """Whether a plan may not touch `path` (relative to the git root): any component
+    starting with `.git` (`.github`, `.gitattributes`, `.gitmodules`, a nested `.git`, ...;
+    case ignored, as some file systems ignore it), or a file name the secret guard calls
+    secret configuration (`.env`, `*.pem`, ...)."""
+    from apimend.tools.secret_guard import is_secret_config  # it imports this module
+
+    parts = path.split("/")
+    return any(part.lower().startswith(".git") for part in parts) or is_secret_config(parts[-1])
+
+
+# New modes a planned diff may give a path: a regular or executable file, or deleted. A
+# symlink (120000) or a submodule (160000) is refused: either could point outside it.
+_COMMITTABLE_MODES = frozenset({"100644", "100755", "000000"})
+
+# How a planned `diff()` applies exactly: to the private index only, whitespace kept as
+# it is (no `apply.whitespace` fix or error), context matched exactly (no
+# `apply.ignoreWhitespace`). `diff()` keeps git's default context, so no `--unidiff-zero`;
+# a binary change shows as "Binary files differ" there, which git refuses to apply.
+_APPLY_OPTIONS = ("--cached", "--whitespace=nowarn", "--no-ignore-whitespace")
+
+
+async def commit_from_diff(
+    git_root: Path, *, base: str, prefix: str, diff: str, files: Sequence[str], message: str
+) -> str:
+    """Build a commit on `base` from a planned `diff` and return its sha.
+
+    `diff` is `diff()` output for the repo directory `prefix` (relative to `git_root`,
+    `""` at the root); `files` are relative to `prefix`. It is applied to a private index
+    seeded from `base`, and committed with plumbing (see `_commit_tree`). The commit is
+    refused unless none of the paths it touches is refused (`_refused_path`) or left as
+    anything but a regular file, every one of them is in `files`, and its diff against
+    `base` equals `diff` exactly. The checkout's worktree, index, HEAD and refs are never
+    touched: nothing points at the commit.
+    """
+    prefix = "" if prefix == "." else prefix
+    for path in [*([prefix] if prefix else []), *files]:
+        if not _plain_relative(path):
+            raise SandboxError(f"the plan names a path that is not a plain relative path: {path!r}")
+    allowed = _paths_under(prefix, files)
+    refused = sorted(path for path in allowed if _refused_path(path))
+    if refused:
+        raise SandboxError(f"the plan's diff touches a refused path: {refused[0]}")
+    repo_dir = git_root / prefix
+    # A real directory, not a link: the commit's diff is taken from in there.
+    if not repo_dir.is_dir() or repo_dir.resolve() != git_root.resolve() / prefix:
+        raise SandboxError(f"the repo directory {prefix!r} is not a directory of the checkout")
+    base = await resolve_commit(git_root, base)
+    apply = [*_APPLY_OPTIONS, *([f"--directory={prefix}"] if prefix else [])]
+    with _private_index() as index_env:
+        await run_git(["read-tree", base], cwd=git_root, env=index_env)
+        try:
+            await run_git(
+                ["apply", *apply], cwd=git_root, env=index_env, input=diff.encode("utf-8")
+            )
+        except SandboxError as exc:
+            raise SandboxError(f"the plan's diff does not apply: {exc}") from exc
+        tree = (await run_git(["write-tree"], cwd=git_root, env=index_env)).strip()
+    sha = await _commit_tree(git_root, tree, parent=base, message=message)
+    committed, changed = await _committed_change(git_root, repo_dir, base, sha, expected_diff=diff)
+    refused = sorted(path for path in changed if _refused_path(path))
+    if refused:
+        raise SandboxError(f"the plan's diff touches a refused path: {refused[0]}")
+    special = sorted(path for path, mode in changed.items() if mode not in _COMMITTABLE_MODES)
+    if special:
+        raise SandboxError(
+            f"the plan's diff makes a path that is not a regular file: {special[0]} "
+            f"(mode {changed[special[0]]})"
+        )
+    unlisted = sorted(changed.keys() - allowed)
+    if unlisted:
+        raise SandboxError(
+            "the commit does not match the planned diff: "
+            f"it touches a file the plan does not list: {unlisted[0]}"
+        )
+    if committed != diff:
+        raise SandboxError("the commit does not match the planned diff")
+    _log.info("sandbox.diff_committed", files=len(files))
     return sha
 
 
@@ -736,14 +964,29 @@ async def commit_branch(
     """
     await _check_branch(wt.root, branch)
     sha = await _commit_verified(wt, files=files, expected_diff=expected_diff, message=message)
+    await _create_ref(wt.root, branch, sha)
+    _log.info("sandbox.branch_committed", branch=branch, files=len(files))
+    return sha
+
+
+async def _create_ref(git_root: Path, branch: str, sha: str) -> None:
+    """Point new branch `branch` at `sha`, atomically: `update-ref` with an empty old
+    value refuses an existing ref."""
     try:
-        await run_git(["update-ref", f"refs/heads/{branch}", sha, ""], cwd=wt.root)
+        await run_git(["update-ref", f"refs/heads/{branch}", sha, ""], cwd=git_root)
     except SandboxError as exc:
         raise SandboxError(
             f"branch {branch} already exists; delete it or choose another name"
         ) from exc
-    _log.info("sandbox.branch_committed", branch=branch, files=len(files))
-    return sha
+
+
+async def create_branch(git_root: Path, branch: str, sha: str) -> None:
+    """Create local `branch` at commit `sha` (one `commit_from_diff` built), as
+    `commit_branch` does for a worktree commit: an invalid or existing name is refused,
+    and nothing else (worktree, index, HEAD) is touched."""
+    await _check_branch(git_root, branch)
+    await _create_ref(git_root, branch, _check_rev(sha))
+    _log.info("sandbox.branch_created", branch=branch)
 
 
 async def commit_detached(

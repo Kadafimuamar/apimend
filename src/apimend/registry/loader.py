@@ -37,15 +37,17 @@ def load_manifest(path: Path) -> Manifest:
         raise ManifestError(f"invalid manifest {path}: {_describe(exc)}") from exc
 
 
-def registry_manifests() -> list[Path]:
-    """The manifests shipped in the package (`registry/providers/<provider>/*.yaml`)."""
-    root = Path(str(resources.files("apimend.registry") / "providers"))
+def registry_manifests(root: Path | None = None) -> list[Path]:
+    """The manifests of a registry directory (`<root>/<provider>/*.yaml`); by default the
+    ones shipped in the package (`registry/providers`)."""
+    root = root or Path(str(resources.files("apimend.registry") / "providers"))
     return sorted(root.glob("*/*.yaml"))
 
 
-def registry_ids() -> dict[str, Path]:
-    """Registry id (`<provider dir>/<file stem>`) -> the packaged manifest file."""
-    return {f"{path.parent.name}/{path.stem}": path for path in registry_manifests()}
+def registry_ids(root: Path | None = None) -> dict[str, Path]:
+    """Registry id (`<provider dir>/<file stem>`) -> the manifest file, in `root` or the
+    package."""
+    return {f"{path.parent.name}/{path.stem}": path for path in registry_manifests(root)}
 
 
 def resolve_manifest(value: str, *, cwd: Path | None = None) -> Path:

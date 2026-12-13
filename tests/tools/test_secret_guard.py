@@ -605,6 +605,94 @@ def test_worktree_guard_compares_changed_python_files_with_head(tmp_path: Path) 
     ]
 
 
+def test_find_commit_violations_compares_two_commits(tmp_path: Path) -> None:
+    from apimend.tools.sandbox import run_git
+    from apimend.tools.secret_guard import find_commit_violations
+
+    sub = tmp_path / "sub"
+    sub.mkdir()
+
+    async def commit(files: dict[str, bytes], *, on: str | None = None) -> str:
+        if on is not None:
+            await run_git(["checkout", "-q", on], cwd=tmp_path)
+        for name, data in files.items():
+            (sub / name).write_bytes(data)
+        await run_git(["add", "-A"], cwd=tmp_path)
+        await run_git(
+            ["-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-q", "-m", "c"],
+            cwd=tmp_path,
+        )
+        return (await run_git(["rev-parse", "HEAD"], cwd=tmp_path)).strip()
+
+    async def scenario() -> tuple[list[str], list[str], list[str]]:
+        await run_git(["init", "-q"], cwd=tmp_path)
+        base = await commit(
+            {
+                "app.py": b'import os\nk = os.environ["TEST_KEY"]\n',
+                "other.py": b"def old():\n    return 1\n\nold()\n",
+                "notes.txt": b"x\n",
+            }
+        )
+        swapped = await commit({"app.py": b'import os\nk = os.environ["LIVE_KEY"]\n'})
+        renamed = await commit({"other.py": b"def new():\n    return 1\n\nnew()\n"}, on=base)
+        latin = await commit({"bad.py": b"# -*- coding: latin-1 -*-\nk = '\xe9'\n"}, on=base)
+
+        async def rules(head: str) -> list[str]:
+            files = ["app.py", "other.py", "notes.txt", "bad.py"]
+            found = await find_commit_violations(
+                tmp_path, base=base, head=head, prefix="sub", files=files
+            )
+            return [f"{v.file}:{v.rule}" for v in found]
+
+        return await rules(swapped), await rules(renamed), await rules(latin)
+
+    swapped, renamed, latin = asyncio.run(scenario())
+
+    assert swapped == ["app.py:secret_reference_changed"]
+    assert renamed == []
+    assert latin == ["bad.py:uninspectable_change"]
+
+
+def test_find_commit_violations_fails_closed_on_a_link_or_a_missing_object(
+    tmp_path: Path,
+) -> None:
+    from apimend.errors import SandboxError
+    from apimend.tools.sandbox import run_git
+    from apimend.tools.secret_guard import find_commit_violations
+
+    async def commit() -> str:
+        await run_git(["add", "-A"], cwd=tmp_path)
+        await run_git(
+            ["-c", "user.name=t", "-c", "user.email=t@e.com", "commit", "-q", "-m", "c"],
+            cwd=tmp_path,
+        )
+        return (await run_git(["rev-parse", "HEAD"], cwd=tmp_path)).strip()
+
+    async def scenario() -> tuple[list[SecretViolation], str, str]:
+        await run_git(["init", "-q"], cwd=tmp_path)
+        (tmp_path / "app.py").write_text('import os\nk = os.environ["TEST_KEY"]\n')
+        base = await commit()
+        (tmp_path / "app.py").unlink()
+        (tmp_path / "app.py").symlink_to("/elsewhere/keys.py")  # read from outside the repo
+        (tmp_path / "gone.py").write_text("unique = 'only in this commit'\n")
+        head = await commit()
+        found = await find_commit_violations(
+            tmp_path, base=base, head=head, prefix="", files=["app.py"]
+        )
+        blob = (await run_git(["rev-parse", f"{head}:gone.py"], cwd=tmp_path)).strip()
+        return found, head, blob
+
+    found, head, blob = asyncio.run(scenario())
+
+    assert [(v.file, v.rule) for v in found] == [("app.py", "uninspectable_change")]
+    assert "not a regular file" in found[0].detail
+    (tmp_path / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    with pytest.raises(SandboxError, match="object is missing"):
+        asyncio.run(
+            find_commit_violations(tmp_path, base=head, head=head, prefix="", files=["gone.py"])
+        )
+
+
 def test_secret_guard_blocks_an_auth_header_diff_that_swaps_the_secret() -> None:
     swapped = _diff(
         "acme_shop/acmepay.py",

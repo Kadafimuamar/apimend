@@ -6,15 +6,20 @@ branding:
 inputs:
   command:
     description: >
-      run: fix and open a PR for an API change. respond: answer a comment or review on an
-      apimend PR (use with issue_comment and pull_request_review events).
-    required: false
-    default: run
+      prepare: fix and verify in a job with a read-only token and the model keys, and
+      upload the plan. publish: in a second job with the write token and no repo code,
+      re-check the plan and open its PRs and issues. respond: answer a comment or review on
+      an apimend PR (use with issue_comment and pull_request_review events).
+    required: true
   manifest:
     description: >
       Migration manifest for the API release: a YAML file path, or the id of a bundled
       registry manifest such as github/github-2026-03-10 (see `apimend registry list`).
+      Required for every command. Give publish the same value as prepare: it reads the
+      manifest from its own checkout of the run's commit (a path is relative to the
+      repository root) and refuses a plan that names another.
     required: true
+    default: ""
   spec:
     description: >
       OpenAPI spec of the manifest's from_version (default: the spec the manifest pins).
@@ -43,15 +48,17 @@ inputs:
     default: ""
   github-token:
     description: >
-      Token for pushing the branch and opening PRs and issues. Kept out of the
-      environment the repo's tests start with. Code in your repository or its
-      dependencies can still reach it during a run.
+      Token for GitHub. In the prepare job give it a read-only token (contents, pull-requests
+      and issues: read); in the publish job, the write token (contents, pull-requests and
+      issues: write). Kept out of the environment the repo's tests start with. In prepare,
+      code in your repository or its dependencies can still reach the read-only token.
     required: false
     default: ${{ github.token }}
   model-env:
     description: >
       Model keys and endpoints for apimend, one NAME=value per line (values from
-      secrets and variables). Use this, not the step's `env:`:
+      secrets and variables). For prepare and respond; the publish job takes none and
+      refuses a non-empty value. Use this, not the step's `env:`:
       apimend loads these into its own process only, so the repo's tests (which run
       during verification) can't read them. Names the tests get (PATH, HOME, ...),
       GITHUB_TOKEN and APIMEND_* are refused.
@@ -65,20 +72,75 @@ runs:
         enable-cache: false
     # The token goes to apimend through a private file it deletes on start, so it is
     # never in the environment of the process that runs the repo's tests (which could
-    # read a parent's environment through /proc).
+    # read a parent's environment through /proc). Publish writes it only right before
+    # its last step, the one that needs it.
     - name: Hand the token to apimend
+      if: inputs.command != 'publish'
       shell: bash
       run: umask 077 && printf '%s' "$APIMEND_TOKEN" > "$RUNNER_TEMP/apimend-token"
       env:
         APIMEND_TOKEN: ${{ inputs.github-token }}
+    - name: Refuse model keys in publish
+      if: inputs.command == 'publish' && inputs.model-env != ''
+      shell: bash
+      run: 'echo "apimend: publish takes no model keys" >&2 && exit 2'
     # The same for model keys: a private file apimend reads, deletes, and loads into its
     # own process after start, where /proc/<pid>/environ doesn't show them.
     - name: Hand the model keys to apimend
+      if: inputs.command != 'publish'
       shell: bash
       run: umask 077 && printf '%s' "$APIMEND_MODEL_ENV" > "$RUNNER_TEMP/apimend-model-env"
       env:
         APIMEND_MODEL_ENV: ${{ inputs.model-env }}
-    - name: apimend run
+    # Publish: the plan comes from the prepare job's artifact, outside the checkout.
+    - name: Download the plan
+      if: inputs.command == 'publish'
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/apimend-plan
+    - name: Check the plan's base commit
+      id: base
+      if: inputs.command == 'publish'
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/action/entrypoint.sh" >> "$GITHUB_OUTPUT"'
+      env:
+        APIMEND_PUBLISH_STEP: base
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_MANIFEST: ${{ inputs.manifest }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+    # A fresh checkout of the run's own commit, with no credentials kept: the only repo
+    # content publish reads, and it runs none of it.
+    - name: Check out the base commit
+      if: inputs.command == 'publish'
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        ref: ${{ steps.base.outputs.base }}
+        path: .apimend-publish
+        token: ${{ inputs.github-token }}
+        persist-credentials: false
+        fetch-depth: 1
+    - name: Hand the token to apimend publish
+      if: inputs.command == 'publish'
+      shell: bash
+      run: umask 077 && printf '%s' "$APIMEND_TOKEN" > "$RUNNER_TEMP/apimend-token"
+      env:
+        APIMEND_TOKEN: ${{ inputs.github-token }}
+    - name: apimend publish
+      if: inputs.command == 'publish'
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/action/entrypoint.sh"'
+      env:
+        APIMEND_GITHUB_TOKEN_FILE: ${{ runner.temp }}/apimend-token
+        APIMEND_MODEL_ENV_FILE: ${{ runner.temp }}/apimend-model-env
+        APIMEND_PUBLISH_STEP: send
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_MANIFEST: ${{ inputs.manifest }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+    - name: apimend prepare or respond
+      if: inputs.command != 'publish'
       shell: bash
       # Inputs reach the script only as environment variables, never interpolated into it.
       run: '"$GITHUB_ACTION_PATH/action/entrypoint.sh"'
@@ -93,6 +155,14 @@ runs:
         INPUT_PYTHON: ${{ inputs.python }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_PASS_ENV: ${{ inputs.pass-env }}
+    - name: Upload the plan
+      if: inputs.command == 'prepare'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/apimend-plan.json
+        retention-days: 1
+        if-no-files-found: error
     - name: Remove the token file
       if: always()
       shell: bash

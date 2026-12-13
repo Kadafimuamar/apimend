@@ -5,6 +5,7 @@ import base64
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -156,6 +157,33 @@ def test_default_branch() -> None:
             return await gh.default_branch()
 
     assert asyncio.run(go()) == "main"
+
+
+def test_compare_status_is_a_get_and_none_for_an_unknown_commit() -> None:
+    fake = FakeGitHub()
+    fake.set_compare("a" * 40, "release/1.x", "diverged")
+
+    async def go(base: str) -> str | None:
+        async with _client(fake) as gh:
+            return await gh.compare_status(base, "release/1.x")
+
+    assert asyncio.run(go("a" * 40)) == "diverged"
+    assert asyncio.run(go("b" * 40)) is None
+    assert {c.method for c in fake.calls} == {"GET"}
+    assert fake.raw_paths[0] == f"/repos/{fake.repo}/compare/{'a' * 40}...release/1.x"
+
+
+def test_compare_status_refuses_an_answer_without_a_status() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"files": []})
+
+    async def go() -> str | None:
+        transport = httpx.MockTransport(handler)
+        async with GitHubClient("acme/shop", TOKEN, api_url=API_URL, transport=transport) as gh:
+            return await gh.compare_status("a" * 40, "main")
+
+    with pytest.raises(GitHubError, match="no status"):
+        asyncio.run(go())
 
 
 def test_requests_carry_auth_and_api_version_headers() -> None:
@@ -619,6 +647,7 @@ def test_push_failure_message_never_contains_the_token(
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         failed = any(a.startswith("--force-with-lease") for a in argv)
         return CommandResult(
@@ -677,6 +706,7 @@ def test_push_token_is_not_in_argv(local_repo: Path, monkeypatch: pytest.MonkeyP
         cwd: Path,
         timeout: float = 60.0,
         env: Mapping[str, str] | None = None,
+        **kwargs: Any,
     ) -> CommandResult:
         seen.append((tuple(argv), dict(env or {})))
         return CommandResult(argv=tuple(argv), returncode=0, stdout="", stderr="")

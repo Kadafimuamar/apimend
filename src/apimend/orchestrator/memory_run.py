@@ -27,8 +27,11 @@ from apimend.memory.store import MemoryStore, Snapshot
 from apimend.memory.sync import apply_tracked, pending_outcomes, with_outcome
 from apimend.models import Outcome, RepoMemory, ReviewComment
 from apimend.models.memory import DigestState, ItemRecord, TrackedItem
+from apimend.models.write_plan import OutcomePatch
+from apimend.registry.validation import free_text_problem
 from apimend.tools import sandbox
 from apimend.tools.github import GitHubClient
+from apimend.tools.memory_text import REASON_LIMIT, RULE_LIMIT, clean_text
 
 _log = get_logger("apimend.orchestrator.memory_run")
 
@@ -78,23 +81,172 @@ async def record_outcomes(
     an item whose body could not be written keeps no outcome this run. Returns the
     memory and the numbers whose outcome this run recorded or removed. With `write` off,
     nothing is written and memory is returned as it is."""
-    changed: set[int] = set()
     if not write:
-        return memory, changed
+        return memory, set()
+    _, patches = await plan_outcomes(gh, memory, learner, notes, tracked=tracked)
+    return await apply_outcome_patches(gh, memory, patches, notes, tracked=tracked)
+
+
+async def plan_outcomes(
+    gh: GitHubClient,
+    memory: RepoMemory,
+    learner: OutcomeLearner | None,
+    notes: list[str],
+    *,
+    tracked: Sequence[TrackedItem],
+) -> tuple[RepoMemory, list[OutcomePatch]]:
+    """What `record_outcomes` would write, without writing: a patch stripping the outcome
+    of each reopened PR, then one per closed PR without an outcome (learned from its
+    comments), at most ten. Learned text that `apply_outcome_patches` would refuse (the
+    memory text filter, the free-text rules) is dropped here with a note, so publish and
+    `run_github` apply what is planned. Returns the memory with the planned outcomes
+    recorded, and the patches. Makes no write request."""
     items = {t.number: t for t in tracked}
-    reopened = [t for t in tracked if t.state == "open" and t.meta.outcome is not None]
-    for item in reopened:
-        if await _patch_meta(gh, item, None, notes):
-            changed.add(item.number)
+    patches = [
+        OutcomePatch(number=t.number, outcome=None)
+        for t in tracked
+        if t.state == "open" and t.meta.outcome is not None
+    ]
     # Only listed items have a body to write; the rest wait until GitHub lists them.
     for record in pending_outcomes(memory, among=items):
         outcome, learner = await _outcome(gh, record, learner, notes)
         if outcome is None:
             continue  # left pending: a later run records it
-        if await _patch_meta(gh, items[record.number], outcome, notes):
-            memory = with_outcome(memory, record.number, outcome)
-            changed.add(record.number)
+        patches.append(OutcomePatch(number=record.number, outcome=outcome))
+        memory = with_outcome(memory, record.number, outcome)
+    return memory, patches
+
+
+async def apply_outcome_patches(
+    gh: GitHubClient,
+    memory: RepoMemory,
+    patches: Sequence[OutcomePatch],
+    notes: list[str],
+    *,
+    tracked: Sequence[TrackedItem],
+) -> tuple[RepoMemory, set[int]]:
+    """Write planned patches. They come from an untrusted job, so each is re-checked
+    against `tracked` (GitHub's live state) and the text filters first; a refused patch
+    is skipped with a note. Returns the memory and the numbers written."""
+    items = {t.number: t for t in tracked}
+    changed: set[int] = set()
+    seen: set[int] = set()
+    for patch in patches:
+        if patch.number in seen:
+            reason: str | None = "a patch for this number was already applied or refused"
+        else:
+            reason = _refusal(patch, items.get(patch.number))
+            if (
+                reason is None
+                and patch.outcome is not None
+                and str(patch.number) not in memory.items
+            ):
+                reason = "not in memory"
+            if reason is None:
+                reason = await _unproven_learning(gh, patch)
+        seen.add(patch.number)
+        if reason is not None:
+            _log.warning("memory.outcome_patch_refused", number=patch.number)
+            notes.append(f"memory: outcome patch for #{patch.number} refused: {reason}")
+            continue
+        if not await _patch_meta(gh, items[patch.number], patch.outcome, notes):
+            continue
+        if patch.outcome is not None:
+            memory = with_outcome(memory, patch.number, patch.outcome)
+        changed.add(patch.number)
     return memory, changed
+
+
+def _refusal(patch: OutcomePatch, item: TrackedItem | None) -> str | None:
+    if item is None:
+        return "not a tracked item"
+    outcome = patch.outcome
+    if outcome is None:
+        if item.state != "open" or item.meta.outcome is None:
+            return "only a reopened item with an outcome can lose it"
+        return None
+    if item.kind != "pull_request":
+        return "not a pull request"
+    if item.state != "closed":
+        return "the item is not closed"
+    if item.merged != (outcome.status == "merged"):
+        return "the outcome status does not match how GitHub closed it"
+    if item.meta.outcome is not None:
+        return "the item already has an outcome"
+    texts = [(outcome.reason, REASON_LIMIT, "reason")] if outcome.reason is not None else []
+    texts += [(rule, RULE_LIMIT, "rule") for rule in outcome.rules]
+    for text, limit, label in texts:
+        problem = _text_problem(text, limit)
+        if problem is not None:
+            return f"{label} text {problem}"
+    return None
+
+
+def _text_problem(text: str, limit: int) -> str | None:
+    """Why publish refuses `text` as learned text, or None: it must pass the memory text
+    filter unchanged, and the manifest free-text rules (no URLs, @-mentions, ...)."""
+    if clean_text(text, limit=limit) != text:
+        return "failed the memory text filter"
+    return free_text_problem(text)
+
+
+def _publishable(outcome: Outcome) -> tuple[Outcome, int]:
+    """`outcome` without the learned reason or rules publish would refuse
+    (`_text_problem`), and how many were dropped. Planning drops them, as the learner
+    drops what looks like code or secrets, so an honest outcome is never refused in
+    publish and left pending for every later run to re-learn."""
+    reason = outcome.reason
+    dropped = 0
+    if reason is not None and _text_problem(reason, REASON_LIMIT) is not None:
+        reason = None
+        dropped += 1
+    rules = [rule for rule in outcome.rules if _text_problem(rule, RULE_LIMIT) is None]
+    dropped += len(outcome.rules) - len(rules)
+    if not dropped:
+        return outcome, 0
+    return outcome.model_copy(update={"reason": reason, "rules": rules}), dropped
+
+
+async def _writer_comments(gh: GitHubClient, number: int) -> tuple[list[ReviewComment], set[str]]:
+    """The PR's comments by authors with write access, and the authors whose access
+    could not be checked."""
+    comments: list[ReviewComment] = []
+    unknown: set[str] = set()
+    for comment in await gh.list_pr_comments(number):
+        access = await gh.write_access(comment.author)
+        if access is None:
+            unknown.add(comment.author)
+        elif access:
+            comments.append(comment)
+        else:
+            _log.info(
+                "memory.comment_ignored",
+                pr=number,
+                comment=comment.id,
+                reason="no write access",
+            )
+    return comments, unknown
+
+
+async def _unproven_learning(gh: GitHubClient, patch: OutcomePatch) -> str | None:
+    """Learned text must come from a write-access commenter's feedback, re-derived from
+    GitHub here: the plan is untrusted. An outcome without text proves nothing and
+    needs nothing."""
+    outcome = patch.outcome
+    if outcome is None:
+        return None
+    if not outcome.learned:
+        if outcome.reason is not None or outcome.rules:
+            return "an unlearned outcome carries learned text"
+        return None
+    if outcome.reason is None and not outcome.rules:
+        return None
+    comments, unknown = await _writer_comments(gh, patch.number)
+    if unknown:
+        return "commenter permissions could not be checked"
+    if not comments:
+        return "learned text without a comment by a user with write access"
+    return None
 
 
 async def _outcome(
@@ -109,21 +261,7 @@ async def _outcome(
     unlearned = Outcome(status=status, learned=False)
     if learner is None:
         return unlearned, None
-    comments: list[ReviewComment] = []
-    unknown: set[str] = set()
-    for comment in await gh.list_pr_comments(record.number):
-        access = await gh.write_access(comment.author)
-        if access is None:
-            unknown.add(comment.author)
-        elif access:
-            comments.append(comment)
-        else:
-            _log.info(
-                "memory.comment_ignored",
-                pr=record.number,
-                comment=comment.id,
-                reason="no write access",
-            )
+    comments, unknown = await _writer_comments(gh, record.number)
     if unknown:
         _log.warning("memory.permission_unknown", pr=record.number, logins=len(unknown))
         notes.append(
@@ -141,10 +279,16 @@ async def _outcome(
     except AgentError as exc:
         notes.append(f"memory: could not learn from #{record.number} ({exc})")
         return unlearned, learner
+    outcome, refused = _publishable(outcome)
     if dropped:
         notes.append(
             f"memory: dropped {dropped} learned item(s) from #{record.number} "
             "that looked like code or secrets"
+        )
+    if refused:
+        notes.append(
+            f"memory: dropped {refused} learned item(s) from #{record.number} "
+            "that failed the memory text rules"
         )
     return outcome, learner
 

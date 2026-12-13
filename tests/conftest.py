@@ -38,6 +38,20 @@ def _reset_structlog() -> Iterator[None]:
     structlog.reset_defaults()
 
 
+@pytest.fixture(autouse=True)
+def _not_in_actions() -> Iterator[None]:
+    """CI runs the suite inside GitHub Actions; no test may inherit the runner's
+    `GITHUB_ACTIONS` / `GITHUB_WORKSPACE` (prepare checks them). Tests set their own.
+    Not through `monkeypatch`: an autouse request of it would move its teardown after
+    every other fixture's, which some tests' fixtures rely on."""
+    names = ("GITHUB_ACTIONS", "GITHUB_WORKSPACE")
+    saved = {name: os.environ.pop(name) for name in names if name in os.environ}
+    yield
+    for name in names:
+        os.environ.pop(name, None)
+    os.environ.update(saved)
+
+
 @pytest.fixture(scope="session")
 def sample_python() -> Path:
     """The sample repo's own interpreter (`uv sync --directory examples/sample-repo`).

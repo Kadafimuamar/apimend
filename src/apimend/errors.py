@@ -23,6 +23,10 @@ class SandboxError(ToolError):
     """A sandboxed subprocess or git worktree operation failed or timed out."""
 
 
+class NotARegularFileError(SandboxError):
+    """A path names a symlink, a submodule or a directory where a file was expected."""
+
+
 class SecretGuardError(ToolError):
     """A diff was rejected because it touches a credential value, reference or secret config."""
 
@@ -41,6 +45,10 @@ class BranchMovedError(GitHubError):
 class GitHubContentError(GitHubError):
     """GitHub answered a file read with something apimend cannot read as a file: a
     directory, no base64 content (e.g. a file over 1 MB) or malformed base64."""
+
+
+class PlanRefused(ToolError):
+    """Publish refused a write plan: a re-check failed. The message names the check."""
 
 
 class MemoryStoreError(ToolError):

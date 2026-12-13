@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal
 
 import httpx
 import typer
+from pydantic import ValidationError
 
 from apimend import __version__
 from apimend.agents.analyst import LLMAnalyst
@@ -21,22 +22,29 @@ from apimend.agents.base import RunBudget, build_model, resolve_model
 from apimend.agents.repo_tools import sanitize
 from apimend.agents.watcher import LLMWatcher
 from apimend.config import CONFIG_FILE, ApimendConfig, find_config, load_config
-from apimend.errors import ApimendError, ConfigError, MemoryStoreError
+from apimend.errors import ApimendError, ConfigError, MemoryStoreError, PlanRefused
 from apimend.log import configure_logging
 from apimend.memory.local_store import LocalStore
-from apimend.models import LearnedRule, RunState
+from apimend.models import LearnedRule, RunState, WritePlan
 from apimend.orchestrator.drafting import (
     draft_path,
     draft_release,
     refuse_existing,
     write_manifest,
 )
-from apimend.orchestrator.github_run import GitHubTarget, RunResult, run_github
+from apimend.orchestrator.github_run import (
+    GitHubTarget,
+    RunResult,
+    checkout_location,
+    prepare_run,
+    run_github,
+)
 from apimend.orchestrator.interface import Analyst
 from apimend.orchestrator.pipeline import FixResult
 from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.orchestrator.policy import unfollowed_in
+from apimend.orchestrator.publish import PublishContext, publish_plan
 from apimend.orchestrator.respond import RespondResult, respond_github, screen_event
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.ci import check_registry
@@ -49,8 +57,10 @@ from apimend.registry.loader import (
     resolve_manifest,
 )
 from apimend.registry.schema import Manifest
-from apimend.report import render_report, render_summary
+from apimend.report import render_opened, render_report, render_summary
+from apimend.tools import sandbox
 from apimend.tools.checks import find_python
+from apimend.tools.github import GitHubClient
 from apimend.tools.openapi_spec import SpecIndex, load_spec_document
 from apimend.tools.sandbox import ENV_ALLOWLIST
 from apimend.tools.sources import (
@@ -620,40 +630,70 @@ def _run_summary(result: RunResult) -> str:
     return "\n".join(lines) or "Nothing opened: no changes for this repository."
 
 
+ConfigOpt = Annotated[
+    Path | None,
+    typer.Option(help="Config file (default: <repo>/.apimend.yml if present)."),
+]
+GitHubRepoOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--github-repo",
+        metavar="OWNER/NAME",
+        help="Repository to open PRs and issues in (default: $GITHUB_REPOSITORY).",
+    ),
+]
+PythonOpt = Annotated[
+    Path | None,
+    typer.Option(help="Interpreter for the repo's tests (default: <repo>/.venv)."),
+]
+PassEnvOpt = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--pass-env",
+        metavar="NAME",
+        help="Pass this environment variable to the repo's tests (repeatable).",
+    ),
+]
+SummaryOpt = Annotated[
+    Path | None,
+    typer.Option(help="Append a Markdown summary here (default: $GITHUB_STEP_SUMMARY)."),
+]
+
+
+def _append_summary(summary: Path | None, text: str) -> None:
+    """Append `text` to `--summary`, else to $GITHUB_STEP_SUMMARY when it is set."""
+    summary_path = summary or (
+        Path(os.environ["GITHUB_STEP_SUMMARY"]) if os.environ.get("GITHUB_STEP_SUMMARY") else None
+    )
+    if summary_path is None:
+        return
+    try:
+        with summary_path.open("a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    except OSError as exc:
+        raise ConfigError(f"cannot write summary {summary_path}: {exc}") from exc
+
+
+def _echo_run_tail(result: RunResult) -> None:
+    if result.notes:
+        typer.echo("Memory:")
+        for note in result.notes:
+            typer.echo(f"- {sanitize(note, _NOTE_CHARS)}")
+    if result.budget is not None:
+        typer.echo(_cost_line(result.budget))
+
+
 @app.command()
 def run(
     repo: RepoArg,
     manifest: ManifestOpt,
     spec: SpecOpt = None,
     to_spec: ToSpecOpt = None,
-    config: Annotated[
-        Path | None,
-        typer.Option(help="Config file (default: <repo>/.apimend.yml if present)."),
-    ] = None,
-    github_repo: Annotated[
-        str | None,
-        typer.Option(
-            "--github-repo",
-            metavar="OWNER/NAME",
-            help="Repository to open PRs and issues in (default: $GITHUB_REPOSITORY).",
-        ),
-    ] = None,
-    python: Annotated[
-        Path | None,
-        typer.Option(help="Interpreter for the repo's tests (default: <repo>/.venv)."),
-    ] = None,
-    pass_env: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--pass-env",
-            metavar="NAME",
-            help="Pass this environment variable to the repo's tests (repeatable).",
-        ),
-    ] = None,
-    summary: Annotated[
-        Path | None,
-        typer.Option(help="Append a Markdown summary here (default: $GITHUB_STEP_SUMMARY)."),
-    ] = None,
+    config: ConfigOpt = None,
+    github_repo: GitHubRepoOpt = None,
+    python: PythonOpt = None,
+    pass_env: PassEnvOpt = None,
+    summary: SummaryOpt = None,
 ) -> None:
     """GitHub mode: fix and verify, then open a draft PR or an issue, or only report.
 
@@ -683,24 +723,271 @@ def run(
                 use_llm=True,
             )
         )
-        summary_path = summary or (
-            Path(os.environ["GITHUB_STEP_SUMMARY"])
-            if os.environ.get("GITHUB_STEP_SUMMARY")
-            else None
-        )
-        if summary_path is not None:
-            try:
-                with summary_path.open("a", encoding="utf-8") as fh:
-                    fh.write(render_summary(result) + "\n")
-            except OSError as exc:
-                raise ConfigError(f"cannot write summary {summary_path}: {exc}") from exc
+        _append_summary(summary, render_summary(result))
         typer.echo(_run_summary(result))
-        if result.notes:
-            typer.echo("Memory:")
-            for note in result.notes:
-                typer.echo(f"- {sanitize(note, _NOTE_CHARS)}")
-        if result.budget is not None:
-            typer.echo(_cost_line(result.budget))
+        _echo_run_tail(result)
+
+
+def _inside_top_level(path: Path, top: Path, what: str) -> str:
+    """`path` relative to the git top level `top`, POSIX style; the repo must contain it."""
+    try:
+        return path.resolve().relative_to(top).as_posix()
+    except ValueError as exc:
+        raise ConfigError(f"{what} {path} is outside the git checkout {top}") from exc
+
+
+def _manifest_ref(value: str, resolved: Path, top: Path, working_directory: str) -> str:
+    """What publish loads the manifest by: the registry id as given, or (when `value`
+    names a file, as `resolve_manifest` decides) the file's path relative to
+    `<top>/<working_directory>`, where publish resolves a path from."""
+    if not (Path.cwd() / value).is_file():
+        return value
+    _inside_top_level(resolved, top, "manifest")
+    return Path(os.path.relpath(resolved, (top / working_directory).resolve())).as_posix()
+
+
+async def _require_default_tip(target: GitHubTarget, head: str) -> None:
+    """Refuse unless `head` is the default branch's tip as GitHub reports it (GETs only)."""
+    async with GitHubClient(
+        target.repo, target.token, api_url=target.api_url, transport=target.transport
+    ) as gh:
+        tip = await gh.get_ref(await gh.default_branch())
+    if tip != head:
+        raise ConfigError(
+            f"apimend prepare runs on the default branch's latest commit; this run is on {head}"
+        )
+
+
+_WORKSPACE_ROOT = (
+    "apimend prepare in the Action needs the repository checked out at the workspace root, "
+    "with working-directory and config relative to it"
+)
+
+
+def _require_workspace_root(config: Path | None, top: Path) -> None:
+    """In GitHub Actions, refuse (before any work) unless the checkout is the workspace
+    and the config path is relative: publish takes the same working-directory and config
+    inputs relative to its own checkout of the run's commit, so prepare must mean the
+    same paths by them. (The entrypoint refuses an absolute working-directory: the repo
+    argument arrives here resolved.)"""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    workspace = os.environ.get("GITHUB_WORKSPACE", "")
+    if (
+        not workspace
+        or Path(workspace).resolve() != top
+        or (config is not None and config.is_absolute())
+    ):
+        raise ConfigError(_WORKSPACE_ROOT)
+
+
+def _write_plan(plan: WritePlan, path: Path) -> None:
+    """The plan as JSON, mode 0600, replacing any file there."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            os.fchmod(fh.fileno(), 0o600)
+            fh.write(plan.model_dump_json(indent=2) + "\n")
+    except OSError as exc:
+        raise ConfigError(f"cannot write plan {path}: {exc.strerror}") from exc
+
+
+def _prepare_summary(plan: WritePlan, result: RunResult) -> str:
+    lines = [
+        f"Planned PR {pr.branch} (draft)" if pr.draft else f"Planned PR {pr.branch}"
+        for pr in plan.pull_requests
+    ]
+    lines += [f"Planned issue {sanitize(i.title, _NOTE_CHARS)}" for i in plan.issues]
+    if plan.digest is not None:
+        lines.append("Planned digest issue update")
+    return "\n".join(lines) or _run_summary(result)
+
+
+@app.command()
+def prepare(
+    repo: RepoArg,
+    manifest: ManifestOpt,
+    plan_out: Annotated[
+        Path,
+        typer.Option("--plan-out", help="Write the plan (JSON, mode 0600) here."),
+    ],
+    spec: SpecOpt = None,
+    to_spec: ToSpecOpt = None,
+    config: ConfigOpt = None,
+    github_repo: GitHubRepoOpt = None,
+    python: PythonOpt = None,
+    pass_env: PassEnvOpt = None,
+    summary: SummaryOpt = None,
+) -> None:
+    """Two-job mode, first job: fix and verify, then write the plan for `publish`.
+
+    Runs with a read-only token (read like `run`'s) and the model keys, on the default
+    branch's latest commit. Nothing is opened, pushed or written to GitHub.
+    """
+    with _user_errors():
+        # The token and model-key files are read (and deleted) first, as in `run`.
+        model_env = _load_model_env()
+        target = _github_target(github_repo)
+        test_env = _passed_env(pass_env, model_env)
+        top, working_directory = asyncio.run(checkout_location(repo))
+        _require_workspace_root(config, top)
+        manifest_path = resolve_manifest(manifest)
+        manifest_doc = load_manifest(manifest_path)
+        from_document = _spec_document(manifest_doc, spec, "from")
+        to_document = _spec_document(manifest_doc, to_spec, "to")
+        head = asyncio.run(sandbox.resolve_commit(top, "HEAD"))
+        asyncio.run(_require_default_tip(target, head))
+        config_path = None if config is None else _inside_top_level(config, top, "config")
+        prepared = asyncio.run(
+            prepare_run(
+                repo,
+                manifest_doc,
+                SpecIndex.from_document(from_document),
+                to_document,
+                config=find_config(repo, config),
+                target=target,
+                manifest_ref=_manifest_ref(manifest, manifest_path, top, working_directory),
+                config_path=config_path,
+                working_directory=working_directory,
+                workflow_run_id=os.environ.get("GITHUB_RUN_ID") or None,
+                workflow_run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT") or None,
+                python=python,
+                test_env=test_env,
+                from_document=from_document,
+                use_llm=True,
+            )
+        )
+        _write_plan(prepared.plan, plan_out)
+        result = RunResult(
+            state=prepared.state,
+            release_id=prepared.plan.release_id,
+            duplicates=prepared.duplicates,
+            budget=prepared.budget,
+            notes=prepared.notes,
+            feature_decisions=prepared.feature_decisions,
+        )
+        _append_summary(summary, render_summary(result, planned=prepared.plan))
+        typer.echo(_prepare_summary(prepared.plan, result))
+        _echo_run_tail(result)
+
+
+_PLAN_BYTES = 64 * 1024 * 1024
+
+
+def _load_plan(path: Path) -> WritePlan:
+    """The plan file, validated; anything wrong is a `PlanRefused` that names the problem
+    without quoting the file."""
+    try:
+        if path.stat().st_size > _PLAN_BYTES:
+            raise PlanRefused(
+                f"plan refused (plan file): {path} is larger than {_PLAN_BYTES} bytes"
+            )
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PlanRefused(f"plan refused (plan file): cannot read {path}: {exc}") from exc
+    try:
+        return WritePlan.model_validate_json(text)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc']) or 'plan'}: {e['msg']}" for e in exc.errors()[:3]
+        )
+        raise PlanRefused(f"plan refused (plan file): {sanitize(problems, 400)}") from exc
+
+
+def _publish_env() -> tuple[str, str, str]:
+    """GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_SHA must all be set."""
+    names = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA")
+    values = [os.environ.get(n, "") for n in names]
+    if not all(values):
+        raise ConfigError("apimend publish runs in GitHub Actions; use apimend run locally")
+    return values[1], values[2], values[3]
+
+
+def _refuse_model_keys() -> None:
+    """Publish holds the write token: it takes no model keys, and never loads any."""
+    path_text = os.environ.get("APIMEND_MODEL_ENV_FILE")
+    if not path_text:
+        return
+    try:
+        size = Path(path_text).stat().st_size
+    except OSError:
+        return  # no such file: no keys
+    if size:
+        raise ConfigError("publish takes no model keys")
+
+
+@app.command()
+def publish(
+    plan_file: Annotated[Path, typer.Argument(metavar="PLAN", help="The plan `prepare` wrote.")],
+    checkout: Annotated[
+        Path | None,
+        typer.Option(
+            "--checkout",
+            help="The git checkout at the plan's base commit (required unless --base-only).",
+        ),
+    ] = None,
+    working_directory: Annotated[
+        str,
+        typer.Option("--working-directory", help="The repo, relative to the checkout root."),
+    ] = ".",
+    config: Annotated[
+        str | None,
+        typer.Option(help="Config file, relative to the checkout root (default: .apimend.yml)."),
+    ] = None,
+    manifest: Annotated[
+        str | None,
+        typer.Option(
+            "--manifest",
+            help="The manifest prepare used: a file relative to the checkout root, or a "
+            "registry id (required unless --base-only). The plan must name the same one.",
+        ),
+    ] = None,
+    github_repo: GitHubRepoOpt = None,
+    summary: SummaryOpt = None,
+    base_only: Annotated[
+        bool,
+        typer.Option(
+            "--base-only",
+            help="Validate the plan and print base=<sha> for the checkout step; send nothing.",
+        ),
+    ] = False,
+) -> None:
+    """Two-job mode, second job: re-check the plan, then open its PRs and issues.
+
+    Runs with the write token and no model keys. The token is read like `run`'s.
+    """
+    with _user_errors():
+        run_id, attempt, expected_base = _publish_env()
+        _refuse_model_keys()
+        plan = _load_plan(plan_file)
+        if base_only:
+            if plan.base_sha != expected_base:
+                raise PlanRefused(
+                    f"plan refused (base commit): the plan is based on {plan.base_sha}, "
+                    f"this job expects {expected_base}"
+                )
+            typer.echo(f"base={plan.base_sha}")
+            return
+        if checkout is None:
+            raise ConfigError("apimend publish needs --checkout (the base commit's checkout)")
+        if not manifest:
+            raise ConfigError("apimend publish needs --manifest (the manifest prepare used)")
+        target = _github_target(github_repo)
+        ctx = PublishContext(
+            repo=target.repo,
+            checkout=checkout,
+            strict=True,
+            workflow_run_id=run_id,
+            workflow_run_attempt=attempt,
+            working_directory=working_directory,
+            config_path=config,
+            manifest_input=manifest,
+            expected_base=expected_base,
+        )
+        result = asyncio.run(publish_plan(plan, target=target, ctx=ctx))
+        _append_summary(summary, render_opened(result))
+        typer.echo(_run_summary(result))
+        _echo_run_tail(result)
 
 
 def _read_event(given: Path | None) -> dict[str, Any]:
