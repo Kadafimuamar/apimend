@@ -413,11 +413,12 @@ def _reply_checks(report: VerificationReport | None) -> list[str]:
 def render_reply(result: RevisionResult, request_count: int, run_id: str, cost: str | None) -> str:
     """The reply to a batch of review requests: deterministic text only (no model or
     comment text), ending with the run id and cost. The reply marker is added by
-    `GitHubClient.post_reply`."""
+    `GitHubClient.post_reply`. Notes and cost come from a respond plan, which publish
+    does not trust: they are made inert (no link, mention, reference or HTML)."""
     n = request_count
     lines = [f"apimend revision for {n} {'request' if n == 1 else 'requests'}.", ""] if n else []
     report = result.verification
-    notes = result.notes
+    notes = [_untrusted(note) for note in result.notes]
     if result.moved:
         lines += [_MOVED, ""]
     elif result.pushed is not None:
@@ -434,7 +435,7 @@ def render_reply(result: RevisionResult, request_count: int, run_id: str, cost: 
         lines += ["## Notes", "", *(f"- {note}" for note in notes), ""]
     footer = f"Run `{_code(run_id)}`"
     if cost:
-        footer += f" · LLM cost: {_cell(cost)}"
+        footer += f" · LLM cost: {_untrusted(cost)}"
     lines += ["---", "", footer, "", _NEVER_MERGES]
     return "\n".join(lines) + "\n"
 

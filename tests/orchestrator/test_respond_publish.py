@@ -349,3 +349,19 @@ def test_publish_respond_empty_plan(world: World) -> None:
 
 def test_the_plan_cap_matches_the_reply_marker() -> None:
     assert MAX_ANSWERED == MAX_REPLY_ANSWERED
+
+
+def test_publish_respond_reply_text_from_the_plan_is_inert(world: World) -> None:
+    text = "see [docs](https://example.test/x) and @team #12 <b>x</b>"
+    reply = PlannedReply(verification=None, notes=[text, "second"], cost=text[:60])
+    plan, event = _plan(world, edit=None, reply=reply)
+
+    _publish(world, plan, _ctx(world, event))
+
+    [posted] = world.replies
+    body = posted["body"]
+    assert "[docs](" not in body
+    assert "https://" not in body
+    assert "@team" not in body
+    assert "#12 " not in body
+    assert "<b>" not in body
