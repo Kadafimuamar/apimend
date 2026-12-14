@@ -264,7 +264,7 @@ The order of checks in `publish_respond`, all before any write:
   - `test_publish_skips_the_checkout_for_a_respond_plan`: the checkout step's `if` is the expression above.
 
   In `tests/test_two_job_e2e.py`, add `test_respond_two_jobs_end_to_end`. It follows the PR 3a e2e test and uses `respond_world`:
-  - the respond prepare goes through the entrypoint argv and the real CLI, The models come from monkeypatching `apimend.orchestrator.respond.build_stages` with a wrapper that calls the real one with `models=_models(edits)` and `use_llm=True` forced into its keyword arguments;
+  - the respond prepare goes through the entrypoint argv and the real CLI. The models come from monkeypatching `apimend.orchestrator.respond.build_stages` with a wrapper that calls the real one with `models=_models(edits)` and `use_llm=True` forced into its keyword arguments;
   - the plan file moves to the publish job's `RUNNER_TEMP`;
   - the `--base-only` step prints `kind=respond`;
   - the send step pushes and replies.
