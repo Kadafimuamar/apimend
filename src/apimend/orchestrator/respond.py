@@ -16,9 +16,8 @@ every comment read. Nothing here writes repo memory or edits the PR itself.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 from apimend.agents.base import ModelSpec, RunBudget
 from apimend.agents.liaison import NO_FIXER_NOTE, error_note, release_mismatch_note, render_reply
@@ -40,9 +39,7 @@ from apimend.models import (
     MAX_REQUESTS,
     ChangeRequest,
     LearnedRule,
-    PRMeta,
     ReplyMeta,
-    RespondEvent,
     ReviewComment,
     RevisionResult,
     RunState,
@@ -50,19 +47,21 @@ from apimend.models import (
 from apimend.orchestrator.github_run import GitHubTarget
 from apimend.orchestrator.interface import RevisingFixer
 from apimend.orchestrator.pipeline import check_fix_inputs
+from apimend.orchestrator.respond_checks import (
+    NO_WRITE_ACCESS,
+    RespondResult,
+    ignored,
+    pull_refusal,
+    screen_event,
+)
 from apimend.orchestrator.revise import revise_pr
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.schema import Manifest
 from apimend.tools.checks import find_python
 from apimend.tools.github import (
-    LABEL,
     MAX_REPLY_ANSWERED,
-    REPLY_PREFIX,
-    TRUSTED_ASSOCIATIONS,
     GitHubClient,
-    PullInfo,
     check_repo_name,
-    parse_event,
     parse_meta,
     scrub_token,
 )
@@ -138,58 +137,6 @@ async def collect_requests(
     return kept
 
 
-@dataclass(frozen=True)
-class RespondResult:
-    action: Literal["ignored", "nothing_to_do", "replied"]
-    reason: str
-    reply_id: int | None = None
-    revision: RevisionResult | None = None
-    budget: RunBudget | None = None
-
-
-_NO_WRITE_ACCESS = "the commenter has no write access"
-
-
-def _event_refusal(event: RespondEvent | None) -> str | None:
-    if event is None:
-        return "not a comment or review on a pull request"
-    if event.association not in TRUSTED_ASSOCIATIONS:
-        return _NO_WRITE_ACCESS
-    if event.user_type == "Bot":
-        return "the commenter is a bot"
-    if REPLY_PREFIX in event.body:
-        return "the comment carries the apimend reply marker"
-    return None
-
-
-def screen_event(event: Mapping[str, Any]) -> RespondEvent | RespondResult:
-    """The comment `event` (a GitHub Actions event payload) names, or the `ignored`
-    result when the static filters refuse it: not a new comment or review on a PR, an
-    untrusted association, a bot, or a reply marker. Needs no network, so the CLI runs it
-    before loading the manifest and specs."""
-    found = parse_event(event)
-    refusal = _event_refusal(found)
-    if refusal is not None or found is None:
-        return _ignored(refusal or "")
-    return found
-
-
-def _pull_refusal(pull: PullInfo, meta: PRMeta | None) -> str | None:
-    if pull.state != "open":
-        return "the PR is not open"
-    if LABEL not in pull.labels:
-        return f"the PR has no {LABEL} label"
-    if meta is None:
-        return "the PR has no valid apimend metadata"
-    if not pull.head_repo or pull.head_repo != pull.base_repo:
-        return "the PR's head is a fork"
-    # Decision 1: re-proposals live on `apimend/<release>-r<N>`, named in the meta block.
-    expected = meta.branch or f"apimend/{meta.release}"
-    if pull.head_ref != expected:
-        return f"the PR's head branch is not {expected}"
-    return None
-
-
 async def _writer(gh: GitHubClient, comment: ReviewComment) -> bool:
     """Whether `comment`'s author has write access. Another commenter's comment is
     dropped (never answered) when they don't."""
@@ -197,11 +144,6 @@ async def _writer(gh: GitHubClient, comment: ReviewComment) -> bool:
         return True
     _log.info("respond.comment_ignored", comment=comment.id, reason="no write access")
     return False
-
-
-def _ignored(reason: str) -> RespondResult:
-    _log.info("respond.ignored", reason=reason)
-    return RespondResult(action="ignored", reason=reason)
 
 
 def _cost(budget: RunBudget | None) -> str | None:
@@ -254,12 +196,12 @@ async def respond_github(
     ) as gh:
         # The association is only a pre-filter: a MEMBER or COLLABORATOR can be read-only.
         if not await gh.has_write_access(found.author):
-            return _ignored(_NO_WRITE_ACCESS)
+            return ignored(NO_WRITE_ACCESS)
         pull = await gh.get_pull(found.pr)
         meta = parse_meta(pull.body)
-        refusal = _pull_refusal(pull, meta)
+        refusal = pull_refusal(pull, meta)
         if refusal is not None or meta is None:
-            return _ignored(refusal or "")
+            return ignored(refusal or "")
         # Only replies by the PR's author (the identity apimend acts as) answer anything.
         unanswered = await gh.unanswered_comments(pull.number, replier=pull.author)
         # Newest first up to what one reply marker can record: older comments stay
@@ -277,7 +219,7 @@ async def respond_github(
             reason: str,
             budget: RunBudget | None,
         ) -> RespondResult:
-            body = render_reply(result, requests, run_id, _cost(budget))
+            body = render_reply(result, len(requests), run_id, _cost(budget))
             try:
                 reply_id = await gh.post_reply(pull.number, body, marker)
             except GitHubError:

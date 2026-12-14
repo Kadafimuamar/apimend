@@ -22,7 +22,6 @@ from apimend.models import (
     ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEvent,
-    ChangeRequest,
     ChangeTypeSpec,
     Decision,
     Delivery,
@@ -411,13 +410,11 @@ def _reply_checks(report: VerificationReport | None) -> list[str]:
     return _verification_section(shown)
 
 
-def render_reply(
-    result: RevisionResult, requests: Sequence[ChangeRequest], run_id: str, cost: str | None
-) -> str:
+def render_reply(result: RevisionResult, request_count: int, run_id: str, cost: str | None) -> str:
     """The reply to a batch of review requests: deterministic text only (no model or
     comment text), ending with the run id and cost. The reply marker is added by
     `GitHubClient.post_reply`."""
-    n = len(requests)
+    n = request_count
     lines = [f"apimend revision for {n} {'request' if n == 1 else 'requests'}.", ""] if n else []
     report = result.verification
     notes = result.notes

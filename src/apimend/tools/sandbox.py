@@ -681,6 +681,27 @@ async def files_since(repo_dir: Path, base: str) -> list[str]:
     return sorted(name for name in out.split("\0") if name)
 
 
+async def files_between(git_root: Path, base: str, head: str, prefix: str) -> list[str]:
+    """Files under `prefix` (relative to `git_root`, `""` for all) that differ between
+    commits `base` and `head`, relative to `prefix`. A rename is its two paths."""
+    pathspec = [prefix] if prefix else []
+    out = await run_git(
+        [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            _check_rev(base),
+            _check_rev(head),
+            "--",
+            *pathspec,
+        ],
+        cwd=git_root,
+    )
+    lead = f"{prefix}/" if prefix else ""
+    return sorted(name[len(lead) :] for name in out.split("\0") if name and name.startswith(lead))
+
+
 async def merge_base(git_root: Path, a: str, b: str) -> str:
     """The best common ancestor of commits `a` and `b`."""
     result = await run_command(["git", "merge-base", _check_rev(a), _check_rev(b)], cwd=git_root)

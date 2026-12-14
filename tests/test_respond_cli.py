@@ -12,7 +12,7 @@ from typer.testing import CliRunner, Result
 from apimend import cli
 from apimend.cli import app
 from apimend.errors import GitHubError
-from apimend.orchestrator.respond import RespondResult
+from apimend.orchestrator.respond_checks import RespondResult
 
 ROOT = Path(__file__).resolve().parents[1]
 OPTIONS = [

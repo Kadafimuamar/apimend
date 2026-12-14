@@ -45,7 +45,8 @@ from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.orchestrator.policy import unfollowed_in
 from apimend.orchestrator.publish import PublishContext, publish_plan
-from apimend.orchestrator.respond import RespondResult, respond_github, screen_event
+from apimend.orchestrator.respond import respond_github
+from apimend.orchestrator.respond_checks import RespondResult, screen_event
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.ci import check_registry
 from apimend.registry.json_schema import schema_text

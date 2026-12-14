@@ -466,7 +466,7 @@ def test_reply_never_shows_critic_objections() -> None:
     )
     requests = [ChangeRequest(comment_ids=[1], instruction="COMMENT TEXT")]
 
-    reply = render_reply(RevisionResult(verification=report), requests, "run1", None)
+    reply = render_reply(RevisionResult(verification=report), len(requests), "run1", None)
 
     assert "| critic | failed | critic objected (1) |" in reply
     assert "Nothing was pushed" in reply
@@ -478,7 +478,7 @@ def test_reply_never_shows_critic_objections() -> None:
 def test_reply_with_no_change_is_neutral() -> None:
     requests = [ChangeRequest(comment_ids=[1], instruction="COMMENT TEXT")]
 
-    reply = render_reply(RevisionResult(), requests, "run1", None)
+    reply = render_reply(RevisionResult(), len(requests), "run1", None)
 
     assert "apimend made no change for this request. Nothing was pushed." in reply
     assert "needed" not in reply  # makes no claim about why

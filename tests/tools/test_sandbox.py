@@ -1902,3 +1902,22 @@ def test_run_command_fails_closed_when_the_reap_fails(
     monkeypatch.setattr(sandbox, "_reap_orphans", unstoppable)
     with pytest.raises(SandboxError, match="could not be stopped"):
         asyncio.run(run_command([PY, "-c", "pass"], cwd=tmp_path))
+
+
+def test_files_between(git_repo: Path) -> None:
+    base = _commit_files(
+        git_repo, {"svc/a.py": "a\n", "svc/old.py": "same\n" * 20, "other.py": "x\n"}
+    )
+    (git_repo / "svc" / "old.py").unlink()
+    head = _commit_files(
+        git_repo,
+        {"svc/a.py": "a2\n", "svc/b.py": "b\n", "svc/new.py": "same\n" * 20, "other.py": "y\n"},
+    )
+
+    in_svc = asyncio.run(sandbox.files_between(git_repo, base, head, "svc"))
+    everywhere = asyncio.run(sandbox.files_between(git_repo, base, head, ""))
+
+    assert in_svc == ["a.py", "b.py", "new.py", "old.py"]  # a rename is a delete and an add
+    assert everywhere == ["other.py", "svc/a.py", "svc/b.py", "svc/new.py", "svc/old.py"]
+    with pytest.raises(SandboxError):
+        asyncio.run(sandbox.files_between(git_repo, "--output=x", head, ""))
