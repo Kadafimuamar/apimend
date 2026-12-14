@@ -361,14 +361,19 @@ the reply. Publish builds the reply marker from `run_id` and `answered`.
   and `--config`: a respond plan names no manifest or config, and publish reads no
   checkout. It uses `--working-directory` (see the plan's fields).
 - `examples/workflows/apimend-respond.yml` gets two jobs:
-  - `respond`: read-only token, model keys, the repo's setup, and today's `if:` filter
-    and per-PR concurrency group;
-  - `publish`: write token, no model keys, and its own per-PR concurrency group
-    (`apimend-pr-<n>-publish`).
+  - `respond`: read-only token, model keys, the repo's setup, and today's `if:` filter;
+  - `publish`: write token, no model keys.
 
-  One shared group would let a waiting `respond` run replace the waiting `publish` of an
-  earlier run. Two runs that overlap are safe anyway: the lease and the live "still
-  unanswered" check refuse the later plan.
+  Final review change: the concurrency group moves to the workflow, so a whole respond →
+  publish run is serialized per PR. With a group per job, a second comment's `respond`
+  started as soon as the first `respond` ended, before the first reply was posted: it
+  re-planned the first comment (model and test cost) and its publish was refused. The
+  workflow group is `apimend-pr-<n>` only when the respond job's `if:` condition holds
+  (repeated in the group expression) and `apimend-run-<run id>` otherwise, so an
+  outsider's comment never joins or displaces a PR's run. A newer pending run may replace
+  an older pending one: that comment stays unanswered and the newer run answers it. Runs
+  that overlap anyway are safe: the lease and the live "still unanswered" check refuse
+  the later plan.
 
 ### What a compromised respond job can still do (documented)
 

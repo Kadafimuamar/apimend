@@ -730,11 +730,15 @@ def test_respond_workflow_runs_only_for_trusted_commenters() -> None:
 
     assert "author_association" in job["if"]
     assert all(role in job["if"] for role in ("OWNER", "MEMBER", "COLLABORATOR"))
-    assert "concurrency" not in workflow
-    assert job["concurrency"] == {
-        "group": "apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}",
-        "cancel-in-progress": False,
-    }
+    # One respond → publish run per PR at a time (a later comment's run plans after the
+    # earlier reply is posted). Only a run that passes the job's `if:` joins the PR's
+    # group; any other run gets its own, so an outsider's comment never displaces one.
+    group = workflow["concurrency"]["group"]
+    assert workflow["concurrency"]["cancel-in-progress"] is False
+    assert group.startswith("${{ (" + job["if"] + ") && format('apimend-pr-{0}', ")
+    assert "github.event.issue.number || github.event.pull_request.number" in group
+    assert group.endswith("|| format('apimend-run-{0}', github.run_id) }}")
+    assert all("concurrency" not in j for j in workflow["jobs"].values())
 
 
 def test_github_token_description_makes_no_promise_it_cannot_keep() -> None:
@@ -747,8 +751,6 @@ def test_respond_workflow_has_two_jobs() -> None:
     """The comment's code runs with a read-only token and the model keys; only publish,
     which runs no repo code, holds the write token (S10 PR 3b)."""
     jobs = _yaml(RESPOND_WORKFLOW)["jobs"]
-    pr = "${{ github.event.issue.number || github.event.pull_request.number }}"
-
     assert set(jobs) == {"respond", "publish"}
     assert jobs["respond"]["permissions"] == {
         "contents": "read",
@@ -761,11 +763,6 @@ def test_respond_workflow_has_two_jobs() -> None:
         "contents": "write",
         "pull-requests": "write",
         "issues": "write",
-    }
-    assert jobs["respond"]["concurrency"]["group"] == f"apimend-pr-{pr}"
-    assert publish["concurrency"] == {
-        "group": f"apimend-pr-{pr}-publish",
-        "cancel-in-progress": False,
     }
     [step] = publish["steps"]
     assert _APIMEND_USES.match(str(step["uses"]))

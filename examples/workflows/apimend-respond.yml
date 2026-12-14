@@ -13,13 +13,27 @@ on:
 
 permissions: {}  # each job states its own
 
+# One respond → publish run per PR at a time, so a later comment's run plans only after
+# the earlier reply is posted (it then sees that comment answered). Only a run that passes
+# the respond job's `if:` (the same condition, repeated) joins the PR's group; any other
+# run gets a group of its own, so an outsider's comment never waits or displaces one.
+# A newer pending run may replace an older pending one: that comment stays unanswered,
+# and the newer run answers it.
+concurrency:
+  group: >-
+    ${{ (github.event.comment.user.type != 'Bot' &&
+    github.event.review.user.type != 'Bot' &&
+    contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+    github.event.comment.author_association || github.event.review.author_association) &&
+    (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+    (contains(github.event.issue.labels.*.name, 'apimend') ||
+    contains(github.event.pull_request.labels.*.name, 'apimend'))) &&
+    format('apimend-pr-{0}', github.event.issue.number || github.event.pull_request.number) ||
+    format('apimend-run-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 jobs:
   respond:
-    # One run per PR at a time, so two comments never plan against the same head. On
-    # the job, after `if:`, so a skipped run (an outsider's comment) never joins the group.
-    concurrency:
-      group: apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}
-      cancel-in-progress: false
     # Only saves runner minutes: apimend re-checks the commenter, the PR and the event.
     # A missing field is null in an expression, so each side is true when it does not apply.
     # The label sits on `issue` for comments and on `pull_request` for reviews.
@@ -66,12 +80,6 @@ jobs:
   publish:
     needs: respond
     runs-on: ubuntu-latest
-    # Its own group, so publish never waits on the respond run that wrote its plan, and
-    # two plans for one PR never push at once. A plan whose head moved meanwhile gets a
-    # "branch moved" reply instead of a push.
-    concurrency:
-      group: apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}-publish
-      cancel-in-progress: false
     # The write token lives only here. No checkout, no setup of your environment, no
     # model keys: the action downloads the plan, re-checks it against this job's own event
     # and GitHub, then pushes the revision and replies.
