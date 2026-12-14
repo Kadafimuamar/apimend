@@ -296,6 +296,8 @@ dispatches on it. Fields:
 
 - `version`, `kind`, `repo`, `workflow_run_id`, `workflow_run_attempt`, `run_id`.
 - `pr` (number), `head_ref`, `head_sha` (the PR head prepare fetched and built on).
+- `working_directory`: the repo relative to the git root. Publish compares it with its
+  own `working-directory` input and builds the commit in that folder.
 - `answered`: the comment ids the reply marks answered (at most `MAX_REPLY_ANSWERED`).
 - `requests`: how many change requests the reply reports (at most `len(answered)`).
 - `revision`: `None`, or the diff and files of one verified revision. A revision is only
@@ -355,9 +357,9 @@ the reply. Publish builds the reply marker from `run_id` and `answered`.
 - `command: respond` runs prepare and uploads the plan under the same artifact name as
   `prepare`. `command: publish` is unchanged for the user.
 - `publish --base-only` prints `kind=` as well. For a respond plan it prints no base and
-  the Action skips the checkout step. Publish then ignores `--checkout`, `--manifest`,
-  `--working-directory` and `--config`. It needs none of them: a respond plan names no
-  manifest or config.
+  the Action skips the checkout step. Publish then ignores `--checkout`, `--manifest`
+  and `--config`: a respond plan names no manifest or config, and publish reads no
+  checkout. It uses `--working-directory` (see the plan's fields).
 - `examples/workflows/apimend-respond.yml` gets two jobs:
   - `respond`: read-only token, model keys, the repo's setup, and today's `if:` filter
     and per-PR concurrency group;
