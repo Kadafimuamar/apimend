@@ -1,6 +1,8 @@
 # Copy to .github/workflows/apimend-respond.yml next to apimend.yml. A collaborator
 # comments `/apimend fix <instruction>` on an apimend PR; apimend pushes one verified
-# revision to the PR branch and replies.
+# revision to the PR branch and replies. Two jobs, as in apimend.yml: `respond` runs the
+# repo's tests with a read-only token and the model keys and writes a plan; `publish`,
+# with the write token and no repo code, re-checks the plan, pushes and replies.
 name: apimend respond
 
 on:
@@ -9,14 +11,11 @@ on:
   pull_request_review:
     types: [submitted]
 
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+permissions: {}  # each job states its own
 
 jobs:
   respond:
-    # One run per PR at a time, so two comments never race to push the same branch. On
+    # One run per PR at a time, so two comments never plan against the same head. On
     # the job, after `if:`, so a skipped run (an outsider's comment) never joins the group.
     concurrency:
       group: apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}
@@ -33,12 +32,16 @@ jobs:
       (contains(github.event.issue.labels.*.name, 'apimend') ||
       contains(github.event.pull_request.labels.*.name, 'apimend'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The default branch, never the PR: on pull_request_review events checkout
-          # would otherwise take the PR merge ref, running PR code in a job with a write
-          # token. apimend fetches the PR branch itself.
+          # would otherwise take the PR merge ref and run the PR's code. apimend fetches
+          # the PR branch itself.
           ref: ${{ github.event.repository.default_branch }}
           # apimend computes the PR's merge base, which needs the full history.
           fetch-depth: 0
@@ -59,3 +62,27 @@ jobs:
           # never in this step's `env:`, where the repo's tests could read them.
           # model-env: |
           #   OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
+
+  publish:
+    needs: respond
+    runs-on: ubuntu-latest
+    # Its own group, so publish never waits on the respond run that wrote its plan, and
+    # two plans for one PR never push at once. A plan whose head moved meanwhile gets a
+    # "branch moved" reply instead of a push.
+    concurrency:
+      group: apimend-pr-${{ github.event.issue.number || github.event.pull_request.number }}-publish
+      cancel-in-progress: false
+    # The write token lives only here. No checkout, no setup of your environment, no
+    # model keys: the action downloads the plan, re-checks it against this job's own event
+    # and GitHub, then pushes the revision and replies.
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      # Give publish the same manifest as respond (and the same working-directory if you
+      # set one).
+      - uses: manohosnyy/apimend@v0.1.0
+        with:
+          command: publish
+          manifest: apimend/acmepay-2026-11-01.yaml

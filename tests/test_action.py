@@ -288,7 +288,12 @@ def _uses(steps: list[dict[str, Any]]) -> list[str]:
 
 @pytest.mark.parametrize(
     ("workflow", "job"),
-    [(WORKFLOW, "prepare"), (WORKFLOW, "publish"), (RESPOND_WORKFLOW, "respond")],
+    [
+        (WORKFLOW, "prepare"),
+        (WORKFLOW, "publish"),
+        (RESPOND_WORKFLOW, "respond"),
+        (RESPOND_WORKFLOW, "publish"),
+    ],
 )
 def test_third_party_actions_are_pinned_to_commit_shas(workflow: Path, job: str) -> None:
     action_steps = _yaml(ACTION)["runs"]["steps"]
@@ -303,7 +308,7 @@ def test_third_party_actions_are_pinned_to_commit_shas(workflow: Path, job: str)
     assert [u for u in third_party if not _SHA_PIN.match(u)] == []
 
 
-def test_entrypoint_respond_builds_args(tmp_path: Path) -> None:
+def test_entrypoint_builds_respond_argv(tmp_path: Path) -> None:
     argv = _run_entrypoint(
         tmp_path, INPUT_COMMAND="respond", GITHUB_EVENT_PATH="runner/ev ent.json"
     )
@@ -313,6 +318,8 @@ def test_entrypoint_respond_builds_args(tmp_path: Path) -> None:
         ".",
         "--manifest",
         "m.yaml",
+        "--plan-out",
+        "/rt/apimend-plan.json",
         "--spec",
         "old.json",
         "--to-spec",
@@ -339,13 +346,16 @@ def test_action_refuses_the_run_command(tmp_path: Path, command: str) -> None:
     )
 
 
-def test_entrypoint_refuses_an_absolute_working_directory_for_prepare(tmp_path: Path) -> None:
+@pytest.mark.parametrize("command", ["prepare", "respond"])
+def test_entrypoint_refuses_an_absolute_working_directory_for_prepare(
+    tmp_path: Path, command: str
+) -> None:
     """Publish reads working-directory relative to its checkout at the workspace root:
-    prepare refuses an absolute one before any work."""
+    prepare (and respond, its prepare job) refuses an absolute one before any work."""
     env = {
         "GITHUB_ACTION_PATH": str(ROOT),
         "RUNNER_TEMP": "/rt",
-        "INPUT_COMMAND": "prepare",
+        "INPUT_COMMAND": command,
         "INPUT_MANIFEST": "m",
         "INPUT_WORKING_DIRECTORY": str(tmp_path),
     }
@@ -579,7 +589,7 @@ def test_prepare_uploads_the_plan_and_publish_downloads_it() -> None:
     )
     name = "apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}"
 
-    assert upload["if"] == "inputs.command == 'prepare'"
+    assert upload["if"] == "inputs.command == 'prepare' || inputs.command == 'respond'"
     assert upload["with"] == {
         "name": name,
         "path": "${{ runner.temp }}/apimend-plan.json",
@@ -594,7 +604,8 @@ def test_publish_checks_out_the_base_without_credentials() -> None:
     steps = _yaml(ACTION)["runs"]["steps"]
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout"))
 
-    assert checkout["if"] == "inputs.command == 'publish'"
+    # A respond plan names no base commit: publish fetches the PR itself.
+    assert checkout["if"] == "inputs.command == 'publish' && steps.base.outputs.kind == 'run'"
     assert checkout["with"]["ref"] == "${{ steps.base.outputs.base }}"
     assert checkout["with"]["path"] == ".apimend-publish"
     assert checkout["with"]["persist-credentials"] is False
@@ -652,11 +663,7 @@ def test_respond_workflow_has_per_pr_concurrency_and_no_persisted_credentials() 
         "issue_comment": {"types": ["created"]},
         "pull_request_review": {"types": ["submitted"]},
     }
-    assert workflow["permissions"] == {
-        "contents": "write",
-        "pull-requests": "write",
-        "issues": "write",
-    }
+    assert workflow["permissions"] == {}  # each job states its own
     job = workflow["jobs"]["respond"]
     assert "Bot" in job["if"]
     assert "issue.pull_request" in job["if"]
@@ -734,3 +741,37 @@ def test_github_token_description_makes_no_promise_it_cannot_keep() -> None:
     description = _yaml(ACTION)["inputs"]["github-token"]["description"]
 
     assert "Never passed" not in description
+
+
+def test_respond_workflow_has_two_jobs() -> None:
+    """The comment's code runs with a read-only token and the model keys; only publish,
+    which runs no repo code, holds the write token (S10 PR 3b)."""
+    jobs = _yaml(RESPOND_WORKFLOW)["jobs"]
+    pr = "${{ github.event.issue.number || github.event.pull_request.number }}"
+
+    assert set(jobs) == {"respond", "publish"}
+    assert jobs["respond"]["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+        "issues": "read",
+    }
+    publish = jobs["publish"]
+    assert publish["needs"] == "respond"
+    assert publish["permissions"] == {
+        "contents": "write",
+        "pull-requests": "write",
+        "issues": "write",
+    }
+    assert jobs["respond"]["concurrency"]["group"] == f"apimend-pr-{pr}"
+    assert publish["concurrency"] == {
+        "group": f"apimend-pr-{pr}-publish",
+        "cancel-in-progress": False,
+    }
+    [step] = publish["steps"]
+    assert _APIMEND_USES.match(str(step["uses"]))
+    assert step["with"]["command"] == "publish"
+    assert "model-env" not in step["with"]
+    respond = next(
+        s for s in jobs["respond"]["steps"] if _APIMEND_USES.match(str(s.get("uses", "")))
+    )
+    assert step["with"]["manifest"] == respond["with"]["manifest"]
