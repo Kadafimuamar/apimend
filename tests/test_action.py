@@ -527,6 +527,7 @@ def test_publish_argvs_from_the_entrypoint_parse_in_the_real_cli(
         "GITHUB_RUN_ID": "4242",
         "GITHUB_RUN_ATTEMPT": "2",
         "GITHUB_SHA": sha,
+        "GITHUB_EVENT_NAME": "schedule",
         "RUNNER_TEMP": str(runner_temp),
         "GITHUB_TOKEN": None,
         "APIMEND_GITHUB_TOKEN_FILE": None,

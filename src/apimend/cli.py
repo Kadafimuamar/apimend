@@ -897,13 +897,37 @@ def _load_plan(path: Path) -> WritePlan | RespondPlan:
         raise PlanRefused(f"plan refused (plan file): {sanitize(problems, 400)}") from exc
 
 
-def _publish_env() -> tuple[str, str, str]:
-    """GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_SHA must all be set."""
-    names = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA")
+def _publish_env() -> tuple[str, str, str, str]:
+    """GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and
+    GITHUB_EVENT_NAME must all be set."""
+    names = (
+        "GITHUB_REPOSITORY",
+        "GITHUB_RUN_ID",
+        "GITHUB_RUN_ATTEMPT",
+        "GITHUB_SHA",
+        "GITHUB_EVENT_NAME",
+    )
     values = [os.environ.get(n, "") for n in names]
     if not all(values):
         raise ConfigError("apimend publish runs in GitHub Actions; use apimend run locally")
-    return values[1], values[2], values[3]
+    return values[1], values[2], values[3], values[4]
+
+
+# The events a respond plan answers (`parse_event`); any other event publishes a run plan.
+_COMMENT_EVENTS = frozenset({"issue_comment", "pull_request_review"})
+
+
+def _check_kind(plan: WritePlan | RespondPlan, event_name: str) -> None:
+    """The plan's kind is the plan's own claim: which kind this job publishes comes from
+    its own event, so a comment run never publishes a run plan, nor a scheduled run a
+    respond plan."""
+    kind = "respond" if isinstance(plan, RespondPlan) else "run"
+    expected = "respond" if event_name in _COMMENT_EVENTS else "run"
+    if kind != expected:
+        raise PlanRefused(
+            f"plan refused (kind): a {kind} plan in a {event_name} run, "
+            f"which publishes a {expected} plan"
+        )
 
 
 def _refuse_model_keys() -> None:
@@ -960,9 +984,10 @@ def publish(
     Runs with the write token and no model keys. The token is read like `run`'s.
     """
     with _user_errors():
-        run_id, attempt, expected_base = _publish_env()
+        run_id, attempt, expected_base, event_name = _publish_env()
         _refuse_model_keys()
         plan = _load_plan(plan_file)
+        _check_kind(plan, event_name)
         if isinstance(plan, RespondPlan):
             # A respond plan names no base commit: publish works from its own fetch of
             # the PR, so there is nothing to check out and nothing for GITHUB_SHA to match.
