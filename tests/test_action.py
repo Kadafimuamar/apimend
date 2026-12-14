@@ -536,7 +536,7 @@ def test_publish_argvs_from_the_entrypoint_parse_in_the_real_cli(
     assert "--checkout" not in base_argv
     assert "APIMEND_GITHUB_TOKEN_FILE" not in base_env  # and no GITHUB_TOKEN either
     assert base.exit_code == 0, base.stderr
-    assert base.stdout.strip() == f"base={sha}"
+    assert base.stdout.strip() == f"base={sha}\nkind=run"
     assert fake.calls == []
 
     (runner_temp / "apimend-token").write_text("ghs_FAKEtoken0123456789")

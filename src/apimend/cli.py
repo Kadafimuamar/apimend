@@ -26,6 +26,7 @@ from apimend.errors import ApimendError, ConfigError, MemoryStoreError, PlanRefu
 from apimend.log import configure_logging
 from apimend.memory.local_store import LocalStore
 from apimend.models import LearnedRule, RunState, WritePlan
+from apimend.models.write_plan import RespondPlan, parse_plan
 from apimend.orchestrator.drafting import (
     draft_path,
     draft_release,
@@ -45,8 +46,9 @@ from apimend.orchestrator.pipeline import fix as run_fix
 from apimend.orchestrator.pipeline import scan as run_scan
 from apimend.orchestrator.policy import unfollowed_in
 from apimend.orchestrator.publish import PublishContext, publish_plan
-from apimend.orchestrator.respond import respond_github
+from apimend.orchestrator.respond import no_reply_plan, prepare_respond, respond_github
 from apimend.orchestrator.respond_checks import RespondResult, screen_event
+from apimend.orchestrator.respond_publish import RespondContext, publish_respond
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.ci import check_registry
 from apimend.registry.json_schema import schema_text
@@ -782,7 +784,7 @@ def _require_workspace_root(config: Path | None, top: Path) -> None:
         raise ConfigError(_WORKSPACE_ROOT)
 
 
-def _write_plan(plan: WritePlan, path: Path) -> None:
+def _write_plan(plan: WritePlan | RespondPlan, path: Path) -> None:
     """The plan as JSON, mode 0600, replacing any file there."""
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -875,7 +877,7 @@ def prepare(
 _PLAN_BYTES = 64 * 1024 * 1024
 
 
-def _load_plan(path: Path) -> WritePlan:
+def _load_plan(path: Path) -> WritePlan | RespondPlan:
     """The plan file, validated; anything wrong is a `PlanRefused` that names the problem
     without quoting the file."""
     try:
@@ -887,7 +889,7 @@ def _load_plan(path: Path) -> WritePlan:
     except (OSError, UnicodeDecodeError) as exc:
         raise PlanRefused(f"plan refused (plan file): cannot read {path}: {exc}") from exc
     try:
-        return WritePlan.model_validate_json(text)
+        return parse_plan(text)
     except ValidationError as exc:
         problems = "; ".join(
             f"{'.'.join(str(p) for p in e['loc']) or 'plan'}: {e['msg']}" for e in exc.errors()[:3]
@@ -961,13 +963,21 @@ def publish(
         run_id, attempt, expected_base = _publish_env()
         _refuse_model_keys()
         plan = _load_plan(plan_file)
+        if isinstance(plan, RespondPlan):
+            # A respond plan names no base commit: publish works from its own fetch of
+            # the PR, so there is nothing to check out and nothing for GITHUB_SHA to match.
+            if base_only:
+                typer.echo("kind=respond")
+                return
+            _publish_respond_plan(plan, github_repo, run_id, attempt, working_directory)
+            return
         if base_only:
             if plan.base_sha != expected_base:
                 raise PlanRefused(
                     f"plan refused (base commit): the plan is based on {plan.base_sha}, "
                     f"this job expects {expected_base}"
                 )
-            typer.echo(f"base={plan.base_sha}")
+            typer.echo(f"base={plan.base_sha}\nkind=run")
             return
         if checkout is None:
             raise ConfigError("apimend publish needs --checkout (the base commit's checkout)")
@@ -989,6 +999,25 @@ def publish(
         _append_summary(summary, render_opened(result))
         typer.echo(_run_summary(result))
         _echo_run_tail(result)
+
+
+def _publish_respond_plan(
+    plan: RespondPlan, github_repo: str | None, run_id: str, attempt: str, working_directory: str
+) -> None:
+    """Send a respond plan: this job's event (GITHUB_EVENT_PATH) and `--working-directory`
+    are what publish re-checks it against; `--checkout`, `--manifest` and `--config` are
+    not used."""
+    target = _github_target(github_repo)
+    ctx = RespondContext(
+        repo=target.repo,
+        strict=True,
+        workflow_run_id=run_id,
+        workflow_run_attempt=attempt,
+        working_directory=working_directory,
+        event=_read_event(None),
+    )
+    result = asyncio.run(publish_respond(plan, target=target, ctx=ctx))
+    typer.echo(f"{result.action}: {sanitize(result.reason, _NOTE_CHARS)}")
 
 
 def _read_event(given: Path | None) -> dict[str, Any]:
@@ -1047,6 +1076,14 @@ def respond(
             "(default: $GITHUB_EVENT_PATH).",
         ),
     ] = None,
+    plan_out: Annotated[
+        Path | None,
+        typer.Option(
+            "--plan-out",
+            help="Two-job mode: plan only (no GitHub write, no push) and write the plan "
+            "(JSON, mode 0600) here for `apimend publish`.",
+        ),
+    ] = None,
 ) -> None:
     """Answer a collaborator's comment on an apimend PR: one verified revision, one reply.
 
@@ -1058,30 +1095,65 @@ def respond(
         target = _github_target(github_repo)
         test_env = _passed_env(pass_env, model_env)
         payload = _read_event(event)
+        working_directory = "."
+        if plan_out is not None:
+            top, working_directory = asyncio.run(checkout_location(repo))
+            _require_workspace_root(config, top)
         # Most comments are ignored: decide that before any manifest or spec fetch, so an
         # ignored event costs no network and can't fail on it.
         screened = screen_event(payload)
         if isinstance(screened, RespondResult):
+            if plan_out is not None:
+                empty = no_reply_plan(
+                    target.repo,
+                    run_id=RunState(repo=repo).run_id,
+                    working_directory=working_directory,
+                    workflow_run_id=os.environ.get("GITHUB_RUN_ID") or None,
+                    workflow_run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT") or None,
+                )
+                _write_plan(empty, plan_out)
             typer.echo(f"{screened.action}: {sanitize(screened.reason, _NOTE_CHARS)}")
             return
         manifest_doc = load_manifest(resolve_manifest(manifest))
         from_document = _spec_document(manifest_doc, spec, "from")
         to_document = _spec_document(manifest_doc, to_spec, "to")
-        result = asyncio.run(
-            respond_github(
-                repo,
-                manifest_doc,
-                SpecIndex.from_document(from_document),
-                to_document,
-                event=payload,
-                config=find_config(repo, config),
-                target=target,
-                python=python,
-                test_env=test_env,
-                from_document=from_document,
-                use_llm=True,
+        if plan_out is not None:
+            prepared = asyncio.run(
+                prepare_respond(
+                    repo,
+                    manifest_doc,
+                    SpecIndex.from_document(from_document),
+                    to_document,
+                    event=payload,
+                    config=find_config(repo, config),
+                    target=target,
+                    working_directory=working_directory,
+                    workflow_run_id=os.environ.get("GITHUB_RUN_ID") or None,
+                    workflow_run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT") or None,
+                    python=python,
+                    test_env=test_env,
+                    from_document=from_document,
+                    use_llm=True,
+                )
             )
-        )
+            _write_plan(prepared.plan, plan_out)
+            result = prepared.result
+        else:
+            result = asyncio.run(
+                respond_github(
+                    repo,
+                    manifest_doc,
+                    SpecIndex.from_document(from_document),
+                    to_document,
+                    event=payload,
+                    config=find_config(repo, config),
+                    target=target,
+                    python=python,
+                    test_env=test_env,
+                    from_document=from_document,
+                    use_llm=True,
+                )
+            )
         typer.echo(f"{result.action}: {sanitize(result.reason, _NOTE_CHARS)}")
         if result.budget is not None:
             typer.echo(_cost_line(result.budget))

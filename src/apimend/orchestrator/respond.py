@@ -180,6 +180,34 @@ class PreparedRespond:
     result: RespondResult
 
 
+def no_reply_plan(
+    repo: str,
+    *,
+    run_id: str,
+    working_directory: str,
+    workflow_run_id: str | None,
+    workflow_run_attempt: str | None,
+) -> RespondPlan:
+    """The plan of an event that needs no reply (ignored, or nothing to answer): publish
+    does nothing with it."""
+    return RespondPlan(
+        version=1,
+        kind="respond",
+        repo=repo,
+        workflow_run_id=workflow_run_id,
+        workflow_run_attempt=workflow_run_attempt,
+        run_id=run_id,
+        pr=0,
+        head_ref="",
+        head_sha="",
+        working_directory=working_directory,
+        answered=[],
+        requests=0,
+        revision=None,
+        reply=None,
+    )
+
+
 async def prepare_respond(
     repo: Path,
     manifest: Manifest,
@@ -215,6 +243,15 @@ async def prepare_respond(
         revision: PlannedRevision | None = None,
         reply: PlannedReply | None = None,
     ) -> PreparedRespond:
+        if reply is None:
+            plan = no_reply_plan(
+                target.repo,
+                run_id=run_id,
+                working_directory=working_directory,
+                workflow_run_id=workflow_run_id,
+                workflow_run_attempt=workflow_run_attempt,
+            )
+            return PreparedRespond(plan=plan, result=result)
         plan = RespondPlan(
             version=1,
             kind="respond",
