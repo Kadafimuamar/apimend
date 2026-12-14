@@ -62,7 +62,7 @@
   - `MAX_NOTES = 50`, `MAX_NOTE_CHARS = 2000`, `MAX_COST_CHARS = 64`.
   - `PlannedRevision(files: list[str] (max MAX_FILES, min 1), diff: str (max MAX_DIFF_CHARS, min 1))`.
   - `PlannedReply(verification: VerificationReport | None, notes: list[str] (max MAX_NOTES, each max MAX_NOTE_CHARS), cost: str | None (max MAX_COST_CHARS))`.
-  - `RespondPlan` with fields `version: Literal[1]`, `kind: Literal["respond"]`, `repo`, `workflow_run_id: str | None`, `workflow_run_attempt: str | None`, `run_id` (32 hex, as `WritePlan`), `pr: int (>= 1)`, `head_ref: str (max MAX_TITLE_CHARS)`, `head_sha` (40 hex), `working_directory` (`_check_relative`), `answered: list[int] (max MAX_REPLY_ANSWERED = 100)`, `requests: int (>= 0)`, `revision: PlannedRevision | None`, `reply: PlannedReply | None`.
+  - `RespondPlan` with fields `version: Literal[1]`, `kind: Literal["respond"]`, `repo`, `workflow_run_id: str | None`, `workflow_run_attempt: str | None`, `run_id` (32 hex, as `WritePlan`), `pr: int (>= 0)`, `head_ref: str (max MAX_TITLE_CHARS)`, `head_sha` (40 hex, or "" in an empty plan), `working_directory` (`_check_relative`), `answered: list[int] (max MAX_REPLY_ANSWERED = 100)`, `requests: int (>= 0)`, `revision: PlannedRevision | None`, `reply: PlannedReply | None`.
   - `parse_plan(text: str) -> WritePlan | RespondPlan`.
   - `VerificationReport` comes from `apimend.models.verification`, which is allowed inside `models/`.
   - `MAX_REPLY_ANSWERED` is defined in `tools/github.py`, and `models/` must not import it. Define `MAX_ANSWERED = 100` here, and add an assert in the Task 2 module that `MAX_ANSWERED == MAX_REPLY_ANSWERED`.
@@ -79,10 +79,12 @@
     - a `revision` with `requests == 0`;
     - a bad `head_sha` or `run_id`;
     - an absolute `working_directory` or one containing `..`;
-    - an extra field.
+    - an extra field;
+    - a plan with a `reply` and `pr == 0`, `head_ref == ""` or `head_sha == ""`.
+  - `test_empty_respond_plan`: `reply=None`, `revision=None`, `answered=[]`, `requests=0`, `pr=0`, `head_ref=""` and `head_sha=""` is valid. This is the plan of an ignored event, written before the PR is known. The same plan with `answered=[1]` raises `ValidationError`.
   - `test_respond_plan_caps`, each case raising `ValidationError`: 51 notes, a 2001-character note, a 65-character cost, and a `PlannedRevision` with an empty `files` or `diff`.
 - [ ] **Step 2: Run** `uv run pytest tests/models/test_write_plan.py -q`. Expect the new tests to fail with ImportError.
-- [ ] **Step 3: Implement** the models with a `model_validator(mode="after")` on `RespondPlan` for the cross-field rules. For `parse_plan`, read `kind` with `json.loads` (invalid JSON raises `ValidationError` through `WritePlan.model_validate_json(text)`), then call `RespondPlan.model_validate_json(text)` when it is `"respond"`, otherwise `WritePlan.model_validate_json(text)`. An unknown `kind` fails on WritePlan's `Literal`.
+- [ ] **Step 3: Implement** the models with a `model_validator(mode="after")` on `RespondPlan` for the cross-field rules. A plan with a `reply` needs `pr >= 1`, a non-empty `head_ref` and a 40-hex `head_sha`. A plan without one has no `revision` and no `answered`. For `parse_plan`, read `kind` with `json.loads` (invalid JSON raises `ValidationError` through `WritePlan.model_validate_json(text)`), then call `RespondPlan.model_validate_json(text)` when it is `"respond"`, otherwise `WritePlan.model_validate_json(text)`. An unknown `kind` fails on WritePlan's `Literal`.
 - [ ] **Step 4: Run** the same command. Expect PASS.
 - [ ] **Step 5: Commit** `feat(models): the respond plan`.
 
@@ -99,6 +101,7 @@
     - make `shown` a public alias of `_shown`.
   - `src/apimend/tools/sandbox.py`: add `files_between`.
   - `src/apimend/agents/liaison.py`: `render_reply` takes `request_count: int` in place of `requests`. Update the `respond.py` caller to pass `len(requests)`, and the two calls in `tests/agents/test_liaison.py`.
+  - `src/apimend/orchestrator/respond.py`: rename `_pull_refusal` to the public `pull_refusal`, and update the `render_reply` call.
 - Test: `tests/orchestrator/test_respond_publish.py`, `tests/tools/test_sandbox.py`
 
 **Interfaces:**
@@ -147,7 +150,7 @@ The order of checks in `publish_respond`, all before any write:
   - `test_publish_respond_pushes_and_replies`:
     - the remote head is a new commit whose parent is `world.head`, with message `revision_message(run_id)`;
     - one reply whose marker is `(run_id, answered)`, and whose body contains `Pushed <sha7>`.
-  - `test_publish_respond_reply_only`: a plan with `revision=None` and notes `["x"]` posts one reply and leaves the remote head unchanged. Its `fake.calls` has no fetch-related request: it uses no transport and the bare repo is untouched.
+  - `test_publish_respond_reply_only`: a plan with `revision=None` and notes `["x"]` posts one reply whose body contains `x`, and the remote's refs are unchanged.
   - `test_publish_respond_moved`: the remote branch moves after the plan is built. Nothing is pushed, and the reply contains the moved text.
   - Parametrized `test_publish_respond_refuses`. For each case it asserts `PlanRefused` with the label, `fake.writes == []` and the remote head unchanged:
     - event for PR 2 (`event`);
@@ -211,7 +214,7 @@ The order of checks in `publish_respond`, all before any write:
     - It writes the plan with `_write_plan` (widened to `WritePlan | RespondPlan`), mode 0600, `O_NOFOLLOW`.
     - It prints `<action>: <reason>` and, when a model ran, the cost line.
     - It exits 0 for ignored, nothing to do and planned replies.
-    - It writes a plan even for an ignored event: screening happens before the manifest load, so that plan is built from the event alone, with `head_ref=""`. To allow this, relax `head_ref` and `head_sha` to may-be-empty only when `reply is None`, and add the rule to Task 1's validator.
+    - It writes a plan even for an ignored event: screening happens before the manifest load, so that plan is Task 1's empty plan (`pr=0`, `head_ref=""`, `head_sha=""`, `reply=None`).
   - `_load_plan` returns `WritePlan | RespondPlan` through `parse_plan`.
   - `apimend publish --base-only` prints `base=<sha>` then `kind=run` for a run plan, as today. For a respond plan it prints only `kind=respond` and does no `GITHUB_SHA` check.
   - `apimend publish` (send) on a respond plan:
@@ -261,7 +264,7 @@ The order of checks in `publish_respond`, all before any write:
   - `test_publish_skips_the_checkout_for_a_respond_plan`: the checkout step's `if` is the expression above.
 
   In `tests/test_two_job_e2e.py`, add `test_respond_two_jobs_end_to_end`. It follows the PR 3a e2e test and uses `respond_world`:
-  - the respond prepare goes through the entrypoint argv and the real CLI, with `prepare_respond`'s models injected by monkeypatching `apimend.orchestrator.respond.build_stages` to the test's FunctionModel stages;
+  - the respond prepare goes through the entrypoint argv and the real CLI, The models come from monkeypatching `apimend.orchestrator.respond.build_stages` with a wrapper that calls the real one with `models=_models(edits)` and `use_llm=True` forced into its keyword arguments;
   - the plan file moves to the publish job's `RUNNER_TEMP`;
   - the `--base-only` step prints `kind=respond`;
   - the send step pushes and replies.
