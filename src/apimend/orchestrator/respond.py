@@ -16,16 +16,16 @@ every comment read. Nothing here writes repo memory or edits the PR itself.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
 from apimend.agents.base import ModelSpec, RunBudget
-from apimend.agents.liaison import NO_FIXER_NOTE, error_note, release_mismatch_note, render_reply
+from apimend.agents.liaison import NO_FIXER_NOTE, error_note, release_mismatch_note
 from apimend.agents.responder import Classification
 from apimend.config import ApimendConfig, ModelRole
 from apimend.errors import (
     AgentError,
-    BranchMovedError,
     BudgetExceededError,
     GitHubError,
     SandboxError,
@@ -39,12 +39,12 @@ from apimend.models import (
     MAX_REQUESTS,
     ChangeRequest,
     LearnedRule,
-    ReplyMeta,
     ReviewComment,
     RevisionResult,
     RunState,
 )
-from apimend.orchestrator.github_run import GitHubTarget
+from apimend.models.write_plan import PlannedReply, PlannedRevision, RespondPlan
+from apimend.orchestrator.github_run import GitHubTarget, checkout_location
 from apimend.orchestrator.interface import RevisingFixer
 from apimend.orchestrator.pipeline import check_fix_inputs
 from apimend.orchestrator.respond_checks import (
@@ -54,6 +54,7 @@ from apimend.orchestrator.respond_checks import (
     pull_refusal,
     screen_event,
 )
+from apimend.orchestrator.respond_publish import RespondContext, publish_respond
 from apimend.orchestrator.revise import revise_pr
 from apimend.orchestrator.stages import build_stages
 from apimend.registry.schema import Manifest
@@ -61,6 +62,7 @@ from apimend.tools.checks import find_python
 from apimend.tools.github import (
     MAX_REPLY_ANSWERED,
     GitHubClient,
+    PullInfo,
     check_repo_name,
     parse_meta,
     scrub_token,
@@ -168,7 +170,17 @@ async def _learned_rules(store: MemoryStore, config: ApimendConfig) -> list[Lear
     return snapshot.memory.learned_rules() if snapshot is not None else []
 
 
-async def respond_github(
+@dataclass(frozen=True)
+class PreparedRespond:
+    """What `prepare_respond` planned, and the outcome to report: ignored or nothing to
+    do (no reply in the plan), or a `replied` placeholder that publish completes. It
+    always carries the budget."""
+
+    plan: RespondPlan
+    result: RespondResult
+
+
+async def prepare_respond(
     repo: Path,
     manifest: Manifest,
     from_spec: SpecIndex,
@@ -177,31 +189,64 @@ async def respond_github(
     event: Mapping[str, Any],
     config: ApimendConfig,
     target: GitHubTarget,
+    working_directory: str,
+    workflow_run_id: str | None = None,
+    workflow_run_attempt: str | None = None,
     python: Path | None = None,
     test_env: Mapping[str, str] | None = None,
     from_document: Mapping[str, Any] | None = None,
     use_llm: bool = True,
     models: Mapping[ModelRole, ModelSpec] | None = None,
     learned_store: MemoryStore | None = None,
-) -> RespondResult:
-    """Handle one comment event (a GitHub Actions event payload). `models` replaces
-    config model resolution (tests); `learned_store` defaults to the `apimend/state`
-    branch, read only."""
+) -> PreparedRespond:
+    """Plan the answer to one comment event (a GitHub Actions event payload): read the
+    PR and its comments, revise in a worktree, and return the plan. No GitHub write and
+    no push. `models` replaces config model resolution (tests); `learned_store` defaults
+    to the `apimend/state` branch, read only."""
     check_repo_name(target.repo)
+    run_id = RunState(repo=repo).run_id
+
+    def planned(
+        result: RespondResult,
+        *,
+        pull: PullInfo | None = None,
+        answered: Sequence[int] = (),
+        requests: int = 0,
+        revision: PlannedRevision | None = None,
+        reply: PlannedReply | None = None,
+    ) -> PreparedRespond:
+        plan = RespondPlan(
+            version=1,
+            kind="respond",
+            repo=target.repo,
+            workflow_run_id=workflow_run_id,
+            workflow_run_attempt=workflow_run_attempt,
+            run_id=run_id,
+            pr=0 if pull is None else pull.number,
+            head_ref="" if pull is None else pull.head_ref,
+            head_sha="" if pull is None else pull.head_sha,
+            working_directory=working_directory,
+            answered=list(answered),
+            requests=requests,
+            revision=revision,
+            reply=reply,
+        )
+        return PreparedRespond(plan=plan, result=result)
+
     found = screen_event(event)
     if isinstance(found, RespondResult):
-        return found
+        return planned(found)
     async with GitHubClient(
         target.repo, target.token, api_url=target.api_url, transport=target.transport
     ) as gh:
         # The association is only a pre-filter: a MEMBER or COLLABORATOR can be read-only.
         if not await gh.has_write_access(found.author):
-            return ignored(NO_WRITE_ACCESS)
+            return planned(ignored(NO_WRITE_ACCESS))
         pull = await gh.get_pull(found.pr)
         meta = parse_meta(pull.body)
         refusal = pull_refusal(pull, meta)
         if refusal is not None or meta is None:
-            return ignored(refusal or "")
+            return planned(ignored(refusal or ""))
         # Only replies by the PR's author (the identity apimend acts as) answer anything.
         unanswered = await gh.unanswered_comments(pull.number, replier=pull.author)
         # Newest first up to what one reply marker can record: older comments stay
@@ -209,39 +254,33 @@ async def respond_github(
         comments = [c for c in unanswered if await _writer(gh, c)][-MAX_REPLY_ANSWERED:]
         if not comments:
             _log.info("respond.nothing_to_do", reason="no unanswered comments")
-            return RespondResult(action="nothing_to_do", reason="no unanswered comments")
-        run_id = RunState(repo=repo).run_id
-        marker = ReplyMeta(run_id=run_id, answered=[c.id for c in comments])
+            return planned(RespondResult(action="nothing_to_do", reason="no unanswered comments"))
+        answered = [c.id for c in comments]
 
-        async def reply(
+        def reply(
             result: RevisionResult,
             requests: Sequence[ChangeRequest],
             reason: str,
             budget: RunBudget | None,
-        ) -> RespondResult:
-            body = render_reply(result, len(requests), run_id, _cost(budget))
-            try:
-                reply_id = await gh.post_reply(pull.number, body, marker)
-            except GitHubError:
-                if result.pushed is None:
-                    raise
-                # The commit is on the branch but its comments are still unanswered: the
-                # next trigger would apply the same instructions again. Try once more.
-                _log.warning(
-                    "respond.reply_failed_after_push",
-                    sha=result.pushed,
-                    pr=pull.number,
-                    answered=marker.answered,
-                )
-                reply_id = await gh.post_reply(pull.number, body, marker)
-            _log.info("respond.replied", reason=reason, pushed=result.pushed is not None)
-            return RespondResult(
-                action="replied", reason=reason, reply_id=reply_id, revision=result, budget=budget
+            *,
+            head: str = pull.head_sha,
+            diff: str | None = None,
+        ) -> PreparedRespond:
+            _log.info("respond.planned", reason=reason, revision=diff is not None)
+            return planned(
+                RespondResult(action="replied", reason=reason, revision=result, budget=budget),
+                pull=pull.model_copy(update={"head_sha": head}),
+                answered=answered,
+                requests=len(requests),
+                revision=None if diff is None else PlannedRevision(files=result.files, diff=diff),
+                reply=PlannedReply(
+                    verification=result.verification, notes=result.notes, cost=_cost(budget)
+                ),
             )
 
         if manifest.release.id != meta.release:
             note = release_mismatch_note(meta.release, manifest.release.id)
-            return await reply(RevisionResult(notes=[note]), [], "release mismatch", None)
+            return reply(RevisionResult(notes=[note]), [], "release mismatch", None)
         checked = check_fix_inputs(manifest, from_spec, to_spec)
         stages = build_stages(
             config,
@@ -258,12 +297,14 @@ async def respond_github(
             requests = await collect_requests(comments, stages.classifier)
             if not requests:
                 _log.info("respond.nothing_to_do", reason="no change requests")
-                return RespondResult(
-                    action="nothing_to_do", reason="no change requests", budget=stages.budget
+                return planned(
+                    RespondResult(
+                        action="nothing_to_do", reason="no change requests", budget=stages.budget
+                    )
                 )
             if not isinstance(stages.fixer, RevisingFixer):
                 result = RevisionResult(notes=[NO_FIXER_NOTE])
-                return await reply(result, requests, "no fixer model", stages.budget)
+                return reply(result, requests, "no fixer model", stages.budget)
             store = learned_store or BranchStore(gh, run_id=run_id)  # never saved
             revision = await revise_pr(
                 repo,
@@ -277,13 +318,69 @@ async def respond_github(
                 from_spec=from_spec,
                 run_id=run_id,
             )
-        except BranchMovedError:
-            revision = RevisionResult(moved=True)
         except _KNOWN_ERRORS as exc:
             _log.warning(
                 "respond.revision_failed",
                 error=type(exc).__name__,
                 message=scrub_token(str(exc), target.token)[:_LOGGED_MESSAGE],
             )
-            revision = RevisionResult(notes=[error_note(exc)])
-        return await reply(revision, requests, "revision", stages.budget)
+            return reply(
+                RevisionResult(notes=[error_note(exc)]), requests, "revision", stages.budget
+            )
+        return reply(
+            revision.result,
+            requests,
+            "revision",
+            stages.budget,
+            head=revision.head,
+            diff=revision.diff,
+        )
+
+
+async def respond_github(
+    repo: Path,
+    manifest: Manifest,
+    from_spec: SpecIndex,
+    to_spec: Mapping[str, Any],
+    *,
+    event: Mapping[str, Any],
+    config: ApimendConfig,
+    target: GitHubTarget,
+    python: Path | None = None,
+    test_env: Mapping[str, str] | None = None,
+    from_document: Mapping[str, Any] | None = None,
+    use_llm: bool = True,
+    models: Mapping[ModelRole, ModelSpec] | None = None,
+    learned_store: MemoryStore | None = None,
+) -> RespondResult:
+    """Handle one comment event in one process: `prepare_respond`, then (when the plan
+    has a reply) `publish_respond`, which re-checks the plan and makes the writes."""
+    _, working_directory = await checkout_location(repo)
+    prepared = await prepare_respond(
+        repo,
+        manifest,
+        from_spec,
+        to_spec,
+        event=event,
+        config=config,
+        target=target,
+        working_directory=working_directory,
+        python=python,
+        test_env=test_env,
+        from_document=from_document,
+        use_llm=use_llm,
+        models=models,
+        learned_store=learned_store,
+    )
+    if prepared.plan.reply is None:
+        return prepared.result
+    ctx = RespondContext(
+        repo=target.repo,
+        strict=False,
+        workflow_run_id=None,
+        workflow_run_attempt=None,
+        working_directory=working_directory,
+        event=event,
+    )
+    published = await publish_respond(prepared.plan, target=target, ctx=ctx)
+    return replace(published, reason=prepared.result.reason, budget=prepared.result.budget)

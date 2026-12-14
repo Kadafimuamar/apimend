@@ -105,7 +105,12 @@ async def publish_respond(
                 raise
             # The commit is on the branch but its comments are still unanswered: the next
             # trigger would apply the same instructions again. Try once more.
-            _log.warning("respond.reply_failed_after_push", sha=result.pushed, pr=plan.pr)
+            _log.warning(
+                "respond.reply_failed_after_push",
+                sha=result.pushed,
+                pr=plan.pr,
+                answered=list(plan.answered),
+            )
             reply_id = await gh.post_reply(plan.pr, body, meta)
     _log.info("respond.replied", pushed=result.pushed is not None, moved=result.moved)
     return RespondResult(action="replied", reason="revision", reply_id=reply_id, revision=result)
@@ -145,7 +150,8 @@ async def _check_github(plan: RespondPlan, ctx: RespondContext, gh: GitHubClient
     if refusal is not None:
         raise PlanRefused(f"plan refused (pull request): {refusal}")
     unanswered = await gh.unanswered_comments(plan.pr, replier=pull.author)
-    live = {c.id for c in unanswered if await gh.has_write_access(c.author)}
+    wanted = set(plan.answered)
+    live = {c.id for c in unanswered if c.id in wanted and await gh.has_write_access(c.author)}
     missing = [cid for cid in plan.answered if cid not in live]
     if missing:
         raise PlanRefused(

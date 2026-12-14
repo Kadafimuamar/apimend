@@ -7,10 +7,11 @@ files as the requests ask. The revision's own diff (head → worktree) goes thro
 secret guard; the full PR diff (merge base → worktree) is verified like a fix: secret
 guard, tests, contract, webhooks, lint, types and the Critic, with repair rounds.
 
-Only a verified, non-empty revision is committed, on top of the fetched head, and pushed
-with a lease on that head: if anyone pushed meanwhile, nothing is pushed. Every file it
-changes must be one of the PR's files or a test file (never `conftest.py`): the tests
-verification runs can write anywhere, and a change they made fails the `scope` check.
+Only a verified, non-empty revision goes into the respond plan; publish
+(`respond_publish.py`) commits it on top of the fetched head and pushes it with a lease
+on that head: if anyone pushed meanwhile, nothing is pushed. Every file it changes must
+be one of the PR's files or a test file (never `conftest.py`): the tests verification
+runs can write anywhere, and a change they made fails the `scope` check.
 The PR's title, body, meta block and draft state are never touched, and nothing is
 merged.
 """
@@ -18,12 +19,13 @@ merged.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from apimend.agents.analyst import StaticAnalyst
 from apimend.agents.planner import StaticPlanner
 from apimend.agents.watcher import StaticWatcher
-from apimend.errors import BranchMovedError, SecretGuardError, ToolError
+from apimend.errors import SecretGuardError, ToolError
 from apimend.log import get_logger
 from apimend.models import (
     ChangeEvent,
@@ -46,17 +48,28 @@ from apimend.orchestrator.stages import Stages
 from apimend.registry.schema import Manifest
 from apimend.tools import sandbox
 from apimend.tools.code_search import is_test_file
-from apimend.tools.github import PullInfo, fetch_refs, push_commit
+from apimend.tools.github import PullInfo, fetch_refs
 from apimend.tools.openapi_spec import SpecIndex
 from apimend.tools.secret_guard import ensure_safe
 
 _log = get_logger("apimend.orchestrator.revise")
 
-__all__ = ["RevisionResult", "revise_pr", "revision_message"]
+__all__ = ["Revision", "RevisionResult", "revise_pr", "revision_message"]
 
 
 def revision_message(run_id: str) -> str:
     return f"apimend: revise per review (run {run_id})"
+
+
+@dataclass(frozen=True)
+class Revision:
+    """A revision `revise_pr` made: its result (never `pushed` or `moved`: publish sets
+    those), the head sha it was made on, and its diff (relative to the repo directory)
+    when it passed and is to be committed, else None."""
+
+    result: RevisionResult
+    head: str
+    diff: str | None
 
 
 class _PRWatcher:
@@ -152,11 +165,11 @@ async def revise_pr(
     learned: list[LearnedRule],
     from_spec: SpecIndex,
     run_id: str,
-) -> RevisionResult:
-    """Revise PR `pull` as `requests` ask; push one verified commit on its head.
+) -> Revision:
+    """Revise PR `pull` as `requests` ask, in a worktree of its fetched head; return the
+    verified, in-scope diff for publish to commit and push (this writes nothing).
 
-    Errors from git, GitHub, the models and the budget propagate, except a lost lease,
-    which is `moved=True`. `run_id` names the commit and the reply."""
+    Errors from git, GitHub, the models and the budget propagate."""
     fixer = stages.fixer
     if not isinstance(fixer, RevisingFixer):
         raise ToolError("revising a pull request needs a fixer model")
@@ -184,7 +197,7 @@ async def revise_pr(
                 _log.info("revise.no_change", rounds=rounds)
                 # After a repair round that reverted every edit, the reply must show the
                 # failed checks, not claim that nothing needed changing.
-                return RevisionResult(verification=report)
+                return Revision(result=RevisionResult(verification=report), head=head, diff=None)
             files = await sandbox.changed_files(root)
             planned = await _pipeline(manifest, meta, from_spec).run(
                 watched, stop_after=Stage.PLANNED
@@ -202,21 +215,5 @@ async def revise_pr(
         _log.info("revise.verified", passed=report.passed, rounds=rounds, files=len(files))
         if report.passed:
             report = _scope_check(report, files, scope)
-        if not report.passed:
-            return RevisionResult(files=files, verification=report)
-        sha = await sandbox.commit_detached(
-            wt, files=files, expected_diff=revision, message=revision_message(run_id)
-        )
-        try:
-            await push_commit(
-                wt.git_root,
-                repo=target.repo,
-                branch=pull.head_ref,
-                sha=sha,
-                expected_sha=head,
-                token=target.token,
-                server_url=target.server_url,
-            )
-        except BranchMovedError:
-            return RevisionResult(files=files, verification=report, moved=True)
-    return RevisionResult(pushed=sha, files=files, verification=report)
+    result = RevisionResult(files=files, verification=report)
+    return Revision(result=result, head=head, diff=revision if report.passed else None)

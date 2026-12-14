@@ -42,13 +42,17 @@ from apimend.errors import GitHubError, MemoryStoreError
 from apimend.memory.store import MemoryStore, Snapshot
 from apimend.models import PRMeta, RepoMemory, ReviewComment
 from apimend.models.review import MAX_REQUESTS, ReplyMeta
+from apimend.models.write_plan import RespondPlan, parse_plan
 from apimend.orchestrator.respond import (
     MAX_CLASSIFIED,
+    PreparedRespond,
     collect_requests,
     parse_fix_command,
+    prepare_respond,
     respond_github,
 )
 from apimend.orchestrator.respond_checks import RespondResult
+from apimend.orchestrator.respond_publish import RespondContext, publish_respond
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
 from apimend.tools.github import MAX_REPLY_ANSWERED, parse_meta, parse_reply_meta, replace_meta
@@ -534,8 +538,10 @@ def test_read_only_collaborator_comment_is_dropped_from_the_batch(world: World) 
     assert "apimend revision for 1 request." in world.replies[0]["body"]
     assert _reply_meta(world)[1] == [alice["id"], again["id"]]
     assert bob["id"] not in _reply_meta(world)[1]
-    # One permission request per distinct login, though alice wrote twice.
+    # One permission request per distinct login, though alice wrote twice; publish asks
+    # again, live, for the authors of the comments it answers (alice only).
     assert sorted(_permission_gets(world)) == [
+        f"/repos/{world.fake.repo}/collaborators/alice/permission",
         f"/repos/{world.fake.repo}/collaborators/alice/permission",
         f"/repos/{world.fake.repo}/collaborators/bob/permission",
     ]
@@ -783,3 +789,80 @@ def test_classifier_calls_are_capped_newest_first() -> None:
     assert classifier.seen == list(range(26, 6, -1))  # the newest 20
     # A slash command is recognised past the cap: it costs no model call.
     assert [(r.comment_ids, r.instruction) for r in requests] == [([1], "the oldest one")]
+
+
+# --- S10 PR 3b: prepare, then publish -------------------------------------------------
+
+
+def _prepare(world: World, event: Mapping[str, Any], models: Any = None) -> PreparedRespond:
+    return asyncio.run(
+        prepare_respond(
+            world.repo,
+            load_manifest(MANIFEST),
+            load_spec(OLD_SPEC),
+            load_spec_document(NEW_SPEC),
+            event=event,
+            config=ApimendConfig(conventions=Conventions(learn=True)),
+            target=_target(world.fake, world.remote),
+            working_directory=".",
+            workflow_run_id="77",
+            workflow_run_attempt="1",
+            python=world.python,
+            models=models,
+            use_llm=models is not None,
+        )
+    )
+
+
+def test_prepare_respond_writes_nothing(world: World) -> None:
+    comment = _comment(world, f"/apimend fix {ASK}")
+    writes = len(world.fake.writes)
+
+    prepared = _prepare(world, _event(comment), _models([DOC_EDIT]))
+
+    assert prepared.plan.revision is not None
+    assert prepared.plan.revision.files == [CHECKOUT]
+    assert prepared.plan.answered == [comment["id"]]
+    assert prepared.plan.head_sha == world.head
+    assert prepared.result.action == "replied"
+    assert len(world.fake.writes) == writes
+    assert world.remote_head() == world.head
+
+
+def test_respond_plan_survives_the_job_boundary(world: World) -> None:
+    comment = _comment(world, f"/apimend fix {ASK}")
+    event = _event(comment)
+    prepared = _prepare(world, event, _models([DOC_EDIT]))
+    ctx = RespondContext(
+        repo=world.fake.repo,
+        strict=True,
+        workflow_run_id="77",
+        workflow_run_attempt="1",
+        working_directory=".",
+        event=event,
+    )
+    plan = parse_plan(prepared.plan.model_dump_json())
+    assert isinstance(plan, RespondPlan)
+
+    result = asyncio.run(publish_respond(plan, target=_target(world.fake, world.remote), ctx=ctx))
+
+    new = world.remote_head()
+    assert _git(world.bare, "rev-parse", f"{new}^") == world.head
+    assert NEW_DOC in _git(world.bare, "show", f"{new}:{CHECKOUT}")
+    assert _git(world.bare, "log", "-1", "--format=%an", new) == "apimend"
+    run_id, answered = _reply_meta(world)
+    assert (run_id, answered) == (prepared.plan.run_id, [comment["id"]])
+    assert f"Pushed {new[:7]}: changed `{CHECKOUT}`" in world.replies[0]["body"]
+    assert result.revision is not None
+    assert result.revision.pushed == new
+
+
+def test_prepare_respond_ignored_event_plans_nothing(world: World) -> None:
+    comment = _comment(world, f"/apimend fix {ASK}", user_type="Bot")
+
+    prepared = _prepare(world, _event(comment))
+
+    assert prepared.plan.reply is None
+    assert prepared.plan.revision is None
+    assert prepared.result.action == "ignored"
+    assert world.replies == []
