@@ -388,6 +388,14 @@ _NOT_VERIFIED = "The revision did not pass verification. Nothing was pushed."
 _NOTHING_PUSHED = "Nothing was pushed."
 
 
+def too_large_note(files: int, chars: int) -> str:
+    """The reply when a verified revision is over what a respond plan can carry."""
+    return (
+        f"The revision is too large to publish ({files} files, {chars} diff characters). "
+        "Nothing was pushed; ask for a smaller change."
+    )
+
+
 def release_mismatch_note(pr_release: str, ran_release: str) -> str:
     """The reply when the workflow's manifest is for another release than the PR."""
     pr, ran = _inert_refs(_cell(pr_release)), _inert_refs(_cell(ran_release))

@@ -208,6 +208,11 @@ async def _push(
             )
         except BranchMovedError:
             return result.model_copy(update={"moved": True})
+        except GitHubError as exc:
+            # A ruleset, a protected branch or the transport: answered, as before the
+            # split, so the comments are not planned again on every trigger.
+            _log.warning("respond_publish.push_failed", error=type(exc).__name__)
+            return result.model_copy(update={"notes": [*result.notes, error_note(exc)]})
     return result.model_copy(update={"pushed": sha})
 
 
@@ -215,6 +220,10 @@ async def _verified_commit(
     plan: RespondPlan, revision: PlannedRevision, scratch: Path, prefix: str, base_tip: str
 ) -> str:
     try:
+        # The planned diff was taken in a checkout of the head, where its `.gitattributes`
+        # applied (a diff driver changes hunk headers): give git the same attributes here.
+        # A plan may never change a `.gitattributes` file (`commit_from_diff` refuses it).
+        await sandbox.write_attributes(scratch, plan.head_sha)
         sha = await sandbox.commit_from_diff(
             scratch,
             base=plan.head_sha,

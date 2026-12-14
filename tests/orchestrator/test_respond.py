@@ -38,11 +38,11 @@ from structlog.testing import capture_logs
 from apimend.agents.base import ModelSpec
 from apimend.agents.responder import Classification
 from apimend.config import ApimendConfig, Conventions, ModelRole
-from apimend.errors import GitHubError, MemoryStoreError
+from apimend.errors import GitHubError, MemoryStoreError, SandboxError
 from apimend.memory.store import MemoryStore, Snapshot
 from apimend.models import PRMeta, RepoMemory, ReviewComment
 from apimend.models.review import MAX_REQUESTS, ReplyMeta
-from apimend.models.write_plan import RespondPlan, parse_plan
+from apimend.models.write_plan import MAX_NOTE_CHARS, RespondPlan, parse_plan
 from apimend.orchestrator.respond import (
     MAX_CLASSIFIED,
     PreparedRespond,
@@ -866,3 +866,33 @@ def test_prepare_respond_ignored_event_plans_nothing(world: World) -> None:
     assert prepared.plan.revision is None
     assert prepared.result.action == "ignored"
     assert world.replies == []
+
+
+def test_prepare_respond_too_large_revision_is_a_reply(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revision over the plan's caps is answered, not a crash with no plan."""
+    monkeypatch.setattr("apimend.orchestrator.respond.MAX_DIFF_CHARS", 10)
+    comment = _comment(world, f"/apimend fix {ASK}")
+
+    prepared = _prepare(world, _event(comment), _models([DOC_EDIT]))
+
+    assert prepared.plan.revision is None
+    assert prepared.plan.reply is not None
+    assert any("too large" in note for note in prepared.plan.reply.notes)
+
+
+def test_prepare_respond_caps_long_notes(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail() -> None:
+        raise SandboxError("git failed")
+
+    def long_note(exc: BaseException) -> str:
+        return "n" * 5000
+
+    monkeypatch.setattr("apimend.orchestrator.respond.error_note", long_note)
+    comment = _comment(world, f"/apimend fix {ASK}")
+
+    prepared = _prepare(world, _event(comment), _models([DOC_EDIT], first=fail))
+
+    assert prepared.plan.reply is not None
+    assert [len(n) for n in prepared.plan.reply.notes] == [MAX_NOTE_CHARS]

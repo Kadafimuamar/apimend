@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from apimend.agents.base import ModelSpec, RunBudget
-from apimend.agents.liaison import NO_FIXER_NOTE, error_note, release_mismatch_note
+from apimend.agents.liaison import NO_FIXER_NOTE, error_note, release_mismatch_note, too_large_note
 from apimend.agents.responder import Classification
 from apimend.config import ApimendConfig, ModelRole
 from apimend.errors import (
@@ -43,7 +43,15 @@ from apimend.models import (
     RevisionResult,
     RunState,
 )
-from apimend.models.write_plan import PlannedReply, PlannedRevision, RespondPlan
+from apimend.models.write_plan import (
+    MAX_DIFF_CHARS,
+    MAX_FILES,
+    MAX_NOTE_CHARS,
+    MAX_NOTES,
+    PlannedReply,
+    PlannedRevision,
+    RespondPlan,
+)
 from apimend.orchestrator.github_run import GitHubTarget, checkout_location
 from apimend.orchestrator.interface import RevisingFixer
 from apimend.orchestrator.pipeline import check_fix_inputs
@@ -303,6 +311,12 @@ async def prepare_respond(
             head: str = pull.head_sha,
             diff: str | None = None,
         ) -> PreparedRespond:
+            notes = [note[:MAX_NOTE_CHARS] for note in result.notes]
+            if diff is not None and (len(diff) > MAX_DIFF_CHARS or len(result.files) > MAX_FILES):
+                # Over what a plan carries: answered, never a crash with no plan.
+                notes.append(too_large_note(len(result.files), len(diff)))
+                diff = None
+            notes = notes[:MAX_NOTES]
             _log.info("respond.planned", reason=reason, revision=diff is not None)
             return planned(
                 RespondResult(action="replied", reason=reason, revision=result, budget=budget),
@@ -311,7 +325,7 @@ async def prepare_respond(
                 requests=len(requests),
                 revision=None if diff is None else PlannedRevision(files=result.files, diff=diff),
                 reply=PlannedReply(
-                    verification=result.verification, notes=result.notes, cost=_cost(budget)
+                    verification=result.verification, notes=notes, cost=_cost(budget)
                 ),
             )
 

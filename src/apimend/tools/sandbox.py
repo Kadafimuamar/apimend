@@ -881,6 +881,40 @@ async def _commit_verified(
     return sha
 
 
+_ATTRIBUTES = ".gitattributes"
+
+
+async def write_attributes(git_root: Path, commit: str) -> int:
+    """Write `commit`'s `.gitattributes` files (regular files only) into the working tree
+    of `git_root`, a repository with no checkout, and return how many. Git then reads the
+    attributes a checkout of `commit` would have (a diff driver changes hunk headers),
+    without checking anything else out: no filter or other repo-configured command runs.
+    A path with a `.git` component (any case) is skipped."""
+    sha = await resolve_commit(git_root, commit)
+    listing = await run_git(["ls-tree", "-r", "-z", "--full-tree", sha], cwd=git_root)
+    written = 0
+    for entry in listing.split("\0"):
+        if not entry:
+            continue
+        meta, path = entry.split("\t", 1)
+        mode, kind, oid = meta.split(" ")
+        parts = path.split("/")
+        if (
+            parts[-1] != _ATTRIBUTES
+            or kind != "blob"
+            or mode not in ("100644", "100755")
+            or not _plain_relative(path)
+            or any(part.lower() == ".git" for part in parts)
+        ):
+            continue
+        text = await run_git(["cat-file", "blob", oid], cwd=git_root)
+        target = git_root.joinpath(*parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        written += 1
+    return written
+
+
 def _plain_relative(path: str) -> bool:
     """A relative path with no empty, `.` or `..` component."""
     return bool(path) and all(part not in ("", ".", "..") for part in path.split("/"))

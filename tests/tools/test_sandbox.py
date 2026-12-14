@@ -1921,3 +1921,41 @@ def test_files_between(git_repo: Path) -> None:
     assert everywhere == ["other.py", "svc/a.py", "svc/b.py", "svc/new.py", "svc/old.py"]
     with pytest.raises(SandboxError):
         asyncio.run(sandbox.files_between(git_repo, "--output=x", head, ""))
+
+
+_METHOD = (
+    "import os\n\n\nclass Foo:\n    x = 1\n\n    def method(self):\n"
+    "        a = 1\n        b = 2\n        c = 3\n        d = 4\n        return a\n"
+)
+
+
+def test_write_attributes_lets_a_scratch_repo_match_a_checkouts_diff(
+    git_repo: Path, tmp_path: Path
+) -> None:
+    """A planned diff is taken in a checkout, where `.gitattributes` (here a Python diff
+    driver, which changes hunk headers) applies; publish rebuilds the commit in a scratch
+    repository with no checkout. With the head's attributes written there, the two diffs
+    agree."""
+    head = _commit_files(git_repo, {".gitattributes": "*.py diff=python\n", "m.py": _METHOD})
+
+    def edit(d: Path) -> None:
+        (d / "m.py").write_text(_METHOD[:-2] + "b\n")
+
+    _, diff, files = _plan(git_repo, edit)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    asyncio.run(run_git(["init", "-q"], cwd=scratch))
+    asyncio.run(run_git(["fetch", "-q", str(git_repo), head], cwd=scratch))
+
+    async def commit() -> str:
+        return await sandbox.commit_from_diff(
+            scratch, base=head, prefix="", diff=diff, files=files, message="m"
+        )
+
+    with pytest.raises(SandboxError, match="does not match the planned diff"):
+        asyncio.run(commit())
+    assert asyncio.run(sandbox.write_attributes(scratch, head)) == 1
+    sha = asyncio.run(commit())
+
+    assert _show(scratch, sha, "m.py").endswith("return b\n")
+    assert sorted(p.name for p in scratch.iterdir()) == [".git", ".gitattributes"]

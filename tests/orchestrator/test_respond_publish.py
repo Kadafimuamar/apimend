@@ -26,7 +26,7 @@ from respond_world import (
     target_for,
 )
 
-from apimend.errors import PlanRefused
+from apimend.errors import GitHubError, PlanRefused
 from apimend.models.review import ReplyMeta
 from apimend.models.verification import CheckResult, VerificationReport
 from apimend.models.write_plan import MAX_ANSWERED, PlannedReply, PlannedRevision, RespondPlan
@@ -365,3 +365,49 @@ def test_publish_respond_reply_text_from_the_plan_is_inert(world: World) -> None
     assert "@team" not in body
     assert "#12 " not in body
     assert "<b>" not in body
+
+
+_SHAPES = (
+    "class Square:\n    side = 1\n\n    def area(self) -> int:\n"
+    "        a = self.side\n        b = a * a\n        c = b\n        return c\n"
+)
+
+
+def test_publish_respond_with_a_python_diff_driver(world: World) -> None:
+    """`*.py diff=python` changes hunk headers: publish must diff the rebuilt commit with
+    the same attributes prepare's checkout had."""
+    git(world.root, "checkout", "-q", world.head)
+    (world.repo / ".gitattributes").write_text("*.py diff=python\n")
+    (world.repo / "acme_shop" / "shapes.py").write_text(_SHAPES)
+    git(world.root, "add", "-A")
+    git(world.root, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "shapes")
+    git(world.root, "push", "-q", str(world.bare), f"HEAD:refs/heads/{BRANCH}")
+    world.head = world.remote_head()
+    world.fake.set_pull(1, head_ref=BRANCH, head_sha=world.head, head_repo=world.fake.repo)
+    edit = _write("acme_shop/shapes.py", _SHAPES.replace("return c", "return b"))
+    plan, event = _plan(world, edit=edit)
+
+    _publish(world, plan, _ctx(world, event))
+
+    assert git(world.bare, "rev-parse", f"{world.remote_head()}^") == world.head
+
+
+def test_publish_respond_push_error_is_a_reply(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected push (a ruleset, a transport error) is answered, as before the split,
+    so the comments are not planned again on every trigger."""
+
+    async def rejected(*args: Any, **kwargs: Any) -> None:
+        raise GitHubError("push rejected by a ruleset")
+
+    monkeypatch.setattr("apimend.orchestrator.respond_publish.push_commit", rejected)
+    plan, event = _plan(world)
+
+    result = _publish(world, plan, _ctx(world, event))
+
+    assert world.remote_head() == world.head
+    [reply] = world.replies
+    assert "could not finish this revision (GitHubError" in reply["body"]
+    assert result.revision is not None
+    assert result.revision.pushed is None
