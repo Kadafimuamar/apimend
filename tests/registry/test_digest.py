@@ -39,7 +39,7 @@ def test_digest_golden_value_of_a_real_stripe_change() -> None:
     assert change.id == (
         "stripe/2026-09-30.endive/request-property-became-enum-v1-accounts-account-reject"
     )
-    assert change_digest(change) == "89f5e5a7392c208e"
+    assert change_digest(change) == "978f0dfcc9b29055"  # since its sdk_symbols were added
 
 
 class _FutureChange(Change):

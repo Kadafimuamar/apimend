@@ -14,6 +14,10 @@ All notable changes to apimend are documented here. The format follows
 - `docs/models.md`: the models that have passed each role's evals, and a tested free setup.
 - The keyless scan finds API URLs held in variables: a local variable assigned once, a module constant, or a module constant inside an f-string (`f"{API_BASE}/v1/charges"`). Ambiguous names are still left to the LLM Analyst.
 
+### Fixed
+
+- The Stripe `2026-09-30.endive` manifest names each change's stripe-python call (`sdk_symbols`), so the scan finds code that calls Stripe through the SDK, such as `stripe.checkout.Session.create(payment_method_types=...)`. Before, it found only raw HTTP calls.
+
 ## [0.1.0] - 2026-12-15
 
 First public release.

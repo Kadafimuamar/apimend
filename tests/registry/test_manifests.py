@@ -92,3 +92,44 @@ def test_loader_errors_name_the_file(
         load_manifest(path)
     if also:
         assert also in str(info.value)
+
+
+STRIPE = PROVIDERS / "stripe" / "stripe-2026-09-30.endive.yaml"
+# The one changed endpoint stripe-python has no callable for: a legacy alias of
+# Financial Connections sessions.
+STRIPE_NO_SDK_CALL = {"POST /v1/link_account_sessions"}
+
+
+def test_stripe_changes_name_their_python_sdk_call() -> None:
+    # Stripe users call the API through stripe-python, not raw HTTP: without these
+    # names the scan finds none of their code (dogfooding, 2026-12-15).
+    for change in load_manifest(STRIPE).changes:
+        target = change.target
+        assert target.type == "operation"
+        symbols = target.sdk_symbols.get("python", [])
+        if target.operation in STRIPE_NO_SDK_CALL:
+            assert not symbols, change.id
+        else:
+            assert symbols, change.id
+            assert all(s.startswith("stripe.") for s in symbols), change.id
+
+
+def test_stripe_checkout_sdk_call_is_a_site() -> None:
+    from apimend.tools.code_search import find_sdk_calls_in_source
+
+    (change,) = [
+        c
+        for c in load_manifest(STRIPE).changes
+        if c.target.type == "operation" and c.target.operation == "POST /v1/checkout/sessions"
+    ]
+    source = (
+        "import stripe\n"
+        "def checkout():\n"
+        "    return stripe.checkout.Session.create(\n"
+        '        payment_method_types=["card"], mode="payment"\n'
+        "    )\n"
+    )
+
+    calls = find_sdk_calls_in_source(source, "app.py", change.target.sdk_symbols["python"])
+
+    assert [(c.line, c.symbol) for c in calls] == [(3, "stripe.checkout.Session.create")]
