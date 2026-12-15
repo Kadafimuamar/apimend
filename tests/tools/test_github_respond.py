@@ -188,6 +188,19 @@ def test_marker_from_another_bot_is_not_a_reply() -> None:
     assert [c.id for c in _unanswered(fake)] == [1]
 
 
+def test_reply_from_the_actions_bot_counts_when_a_person_opened_the_pr() -> None:
+    # The PR was opened with a person's token; the respond workflow replies as
+    # github-actions[bot]. Its replies must still answer, or every later run re-applies
+    # the old instructions.
+    fake = FakeGitHub()
+    fake.add_item(body=render_meta(META))
+    fake.add_comment(1, "/apimend fix one")  # 1
+    fake.add_comment(1, _reply(1), bot=True, author="github-actions[bot]")  # 2
+    fake.add_comment(1, "/apimend fix two")  # 3
+
+    assert [c.id for c in _unanswered(fake, replier="alice")] == [3]
+
+
 def test_post_reply_ends_with_marker() -> None:
     fake = FakeGitHub()
     fake.add_item(body="x")
