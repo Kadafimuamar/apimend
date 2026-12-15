@@ -84,6 +84,9 @@ affects calling code, and how to fix it. The format is in
    (`auto`, `assisted`, `report_only`), the transform and its fields, and the notes against the
    provider's changelog. Delete any change you did not check. A wrong `auto` change is the
    worst kind of mistake: it is applied without a model.
+   Add each operation's SDK call to `sdk_symbols.python` (for example
+   `stripe.checkout.Session.create`); the draft leaves it empty, and without it the scan
+   finds no code that calls the API through the provider's SDK.
 3. **Promote it.** Set `provenance: community` and `reviewed_by`. The trust tiers
    (manifest spec §7) decide how far apimend goes on its own: `generated` manifests never get
    more than a draft PR or an issue.

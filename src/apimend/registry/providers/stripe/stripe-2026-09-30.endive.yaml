@@ -32,7 +32,7 @@ changes:
     operation_id: PostAccountsAccountReject
     location: request.body
     pointer: /reason
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.Account.reject] }
   fixability: assisted
   summary: The `reason` field for rejecting a connected account now requires specific fraud reason codes
     instead of the generic `fraud` value.
@@ -61,7 +61,7 @@ changes:
     operation_id: PostInvoicesCreatePreview
     location: request.body
     pointer: /subscription_details/billing_cycle_anchor/type
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.Invoice.create_preview] }
   fixability: assisted
   summary: Creating an invoice preview with subscription details now requires `subscription_details.billing_cycle_anchor.type`
     to be set to `now` or `unchanged`.
@@ -91,7 +91,7 @@ changes:
     operation_id: PostInvoicesCreatePreview
     location: request.body
     pointer: /subscription_details/billing_cycle_anchor
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.Invoice.create_preview] }
   fixability: assisted
   summary: The `subscription_details.billing_cycle_anchor` parameter no longer accepts a plain string;
     it must be an object with a `type` field.
@@ -118,7 +118,7 @@ changes:
     operation_id: PostInvoicesCreatePreview
     location: request.body
     pointer: /subscription_details/billing_cycle_anchor
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.Invoice.create_preview] }
   fixability: assisted
   summary: The `subscription_details.billing_cycle_anchor` parameter type changed from string to object
     with a required `type` field.
@@ -145,7 +145,7 @@ changes:
     operation_id: PostRadarPaymentEvaluations
     location: response.body
     pointer: /signals/fraudulent_payment/score
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.radar.PaymentEvaluation.create] }
   fixability: assisted
   summary: The `signals.fraudulent_payment.score` field in Payment Evaluation responses is now nullable
     and may be absent.
@@ -172,7 +172,7 @@ changes:
     operation_id: PostSubscriptionsSubscriptionExposedId
     location: request.body
     pointer: /billing_cycle_anchor/type
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.Subscription.modify] }
   fixability: assisted
   summary: Updating a subscription now requires `billing_cycle_anchor.type` to be set to `now` or `unchanged`
     when providing a billing cycle anchor.
@@ -201,7 +201,7 @@ changes:
     operation_id: PostSubscriptionsSubscriptionExposedId
     location: request.body
     pointer: /billing_cycle_anchor
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.Subscription.modify] }
   fixability: assisted
   summary: The `billing_cycle_anchor` parameter on subscription update changed from a string to an object
     with a required `type` field.
@@ -228,7 +228,7 @@ changes:
     operation_id: PostSubscriptionsSubscriptionResume
     location: request.body
     pointer: /billing_cycle_anchor/type
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.Subscription.resume] }
   fixability: assisted
   summary: Resuming a subscription now requires `billing_cycle_anchor.type` to be set to `now` or `unchanged`
     when providing a billing cycle anchor.
@@ -257,7 +257,7 @@ changes:
     operation_id: PostSubscriptionsSubscriptionResume
     location: request.body
     pointer: /billing_cycle_anchor
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.Subscription.resume] }
   fixability: assisted
   summary: The `billing_cycle_anchor` parameter on subscription resume changed from a string to an object
     with a required `type` field.
@@ -284,7 +284,7 @@ changes:
     operation_id: PostCheckoutSessions
     location: request.body
     pointer: /payment_method_types
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.checkout.Session.create] }
   fixability: assisted
   summary: The `payment_method_types` parameter on Checkout Sessions was removed; use `allowed_payment_method_types`
     or `excluded_payment_method_types` instead.
@@ -314,7 +314,7 @@ changes:
     operation_id: PostFinancialConnectionsSessions
     location: request.body
     pointer: /filters/countries
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.financial_connections.Session.create] }
   fixability: assisted
   summary: The `filters.countries` array on Financial Connections Sessions was replaced by a single `filters.country`
     string.
@@ -376,7 +376,7 @@ changes:
     operation_id: PostPaymentIntents
     location: request.body
     pointer: /payment_method_types
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.PaymentIntent.create] }
   fixability: assisted
   summary: The `payment_method_types` parameter on Payment Intents was removed; use `allowed_payment_method_types`
     or `excluded_payment_method_types` instead.
@@ -406,7 +406,7 @@ changes:
     operation_id: PostPaymentIntentsIntent
     location: request.body
     pointer: /payment_method_types
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.PaymentIntent.modify] }
   fixability: assisted
   summary: The `payment_method_types` parameter on Payment Intent update was removed; use `allowed_payment_method_types`
     or `excluded_payment_method_types` instead.
@@ -433,7 +433,7 @@ changes:
     operation_id: PostPaymentIntentsIntentConfirm
     location: request.body
     pointer: /payment_method_types
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.PaymentIntent.confirm] }
   fixability: assisted
   summary: The `payment_method_types` parameter on Payment Intent confirm was removed; use `allowed_payment_method_types`
     or `excluded_payment_method_types` instead.
@@ -459,7 +459,7 @@ changes:
     operation_id: PostPaymentMethodsPaymentMethod
     location: request.body
     pointer: /payto
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.PaymentMethod.modify] }
   fixability: assisted
   summary: The `payto` field on Payment Method update was removed; PayTo payment methods can no longer
     be updated via this endpoint.
@@ -486,7 +486,7 @@ changes:
     operation_id: PostSetupIntents
     location: request.body
     pointer: /payment_method_types
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.SetupIntent.create] }
   fixability: assisted
   summary: The `payment_method_types` parameter on Setup Intents was removed; use `allowed_payment_method_types`
     or `excluded_payment_method_types` instead.
@@ -514,7 +514,7 @@ changes:
     operation_id: PostSetupIntentsIntent
     location: request.body
     pointer: /payment_method_types
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.SetupIntent.modify] }
   fixability: assisted
   summary: The `payment_method_types` parameter on Setup Intent update was removed; use `allowed_payment_method_types`
     or `excluded_payment_method_types` instead.
@@ -541,7 +541,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/at/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The `country_options.at.igic` field for Austria tax registrations was removed; IGIC is a Canary
     Islands (Spain) tax type, not Austrian.
@@ -570,7 +570,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/be/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The `country_options.be.igic` field for Belgium tax registrations was removed; IGIC is a Canary
     Islands (Spain) tax type, not Belgian.
@@ -598,7 +598,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/bg/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Bulgaria (BG) in tax registrations.
   migration:
@@ -627,7 +627,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/cy/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Cyprus (CY) in tax registrations.
   migration:
@@ -656,7 +656,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/cz/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Czech Republic (CZ) in tax registrations.
   migration:
@@ -685,7 +685,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/de/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Germany (DE) in tax registrations.
   migration:
@@ -714,7 +714,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/dk/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Denmark (DK) in tax registrations.
   migration:
@@ -743,7 +743,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/ee/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Estonia (EE) in tax registrations.
   migration:
@@ -772,7 +772,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/es/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Spain (ES) in tax registrations.
   migration:
@@ -802,7 +802,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/fi/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Finland (FI) in tax registrations.
   migration:
@@ -831,7 +831,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/fr/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for France (FR) in tax registrations.
   migration:
@@ -860,7 +860,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/gr/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Greece (GR) in tax registrations.
   migration:
@@ -889,7 +889,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/hr/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Croatia (HR) in tax registrations.
   migration:
@@ -918,7 +918,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/hu/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Hungary (HU) in tax registrations.
   migration:
@@ -947,7 +947,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/ie/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Ireland (IE) in tax registrations.
   migration:
@@ -976,7 +976,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/it/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Italy (IT) in tax registrations.
   migration:
@@ -1005,7 +1005,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/lt/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Lithuania (LT) in tax registrations.
   migration:
@@ -1034,7 +1034,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/lu/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Luxembourg (LU) in tax registrations.
   migration:
@@ -1063,7 +1063,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/lv/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Latvia (LV) in tax registrations.
   migration:
@@ -1092,7 +1092,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/mt/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Malta (MT) in tax registrations.
   migration:
@@ -1121,7 +1121,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/nl/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Netherlands (NL) in tax registrations.
   migration:
@@ -1150,7 +1150,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/pl/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: The IGIC registration type has been removed for Poland (PL) in tax registrations.
   migration:
@@ -1179,7 +1179,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/pt/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: IGIC tax registration type removed for Portugal (pt); it was incorrectly available and now
     only applies to the Canary Islands (Spain).
@@ -1210,7 +1210,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/ro/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: IGIC tax registration type removed for Romania (ro); it was incorrectly available and now only
     applies to the Canary Islands (Spain).
@@ -1241,7 +1241,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/se/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: IGIC tax registration type removed for Sweden (se); it was incorrectly available and now only
     applies to the Canary Islands (Spain).
@@ -1272,7 +1272,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/si/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: IGIC tax registration type removed for Slovenia (si); it was incorrectly available and now
     only applies to the Canary Islands (Spain).
@@ -1303,7 +1303,7 @@ changes:
     operation_id: PostTaxRegistrations
     location: request.body
     pointer: /country_options/sk/igic
-    sdk_symbols: {}
+    sdk_symbols: { python: [stripe.tax.Registration.create] }
   fixability: assisted
   summary: IGIC tax registration type removed for Slovakia (sk); it was incorrectly available and now
     only applies to the Canary Islands (Spain).
