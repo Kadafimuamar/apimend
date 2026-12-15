@@ -1,0 +1,217 @@
+"""Doc checks: what the user-facing docs can get wrong mechanically (links, ids, lists that
+must match the code). Wording and accuracy beyond these are for review."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, cast
+
+import yaml
+
+from apimend import cli
+from apimend.registry.loader import registry_ids
+from apimend.tools.sandbox import ENV_ALLOWLIST
+
+ROOT = Path(__file__).resolve().parents[1]
+GUIDE = ROOT / "docs/guide.md"
+CONTRIBUTING = ROOT / "CONTRIBUTING.md"
+ISSUE_FORMS = ROOT / ".github/ISSUE_TEMPLATE"
+SECURITY = ROOT / "SECURITY.md"
+README = ROOT / "README.md"
+DOCS: tuple[Path, ...] = (GUIDE, CONTRIBUTING, SECURITY, README)
+
+_LINK = re.compile(r"\]\(([^)\s]+)\)")
+
+
+def _prose(path: Path) -> str:
+    """The file's text with every run of whitespace as one space (wrapped lines joined)."""
+    return " ".join(path.read_text(encoding="utf-8").split())
+
+
+def _relative_links(path: Path) -> list[str]:
+    """Markdown link targets in `path` that point into the repository (no scheme, not an
+    in-page anchor), with any `#anchor` removed."""
+    targets: list[str] = []
+    for target in _LINK.findall(path.read_text(encoding="utf-8")):
+        if target.startswith(("http://", "https://", "mailto:", "#")):
+            continue
+        targets.append(target.split("#", 1)[0])
+    return targets
+
+
+def test_relative_links_resolve() -> None:
+    for doc in DOCS:
+        for target in _relative_links(doc):
+            assert (doc.parent / target).exists(), f"{doc.name}: {target}"
+
+
+def test_guide_model_env_refusals_match_the_cli() -> None:
+    text = GUIDE.read_text(encoding="utf-8")
+    names = (
+        *cli._OWN_CREDENTIALS,  # pyright: ignore[reportPrivateUsage]
+        *cli._REDIRECT_NAMES,  # pyright: ignore[reportPrivateUsage]
+    )
+    for name in names:
+        assert f"`{name}`" in text, name
+    prefixes = (
+        *cli._OWN_PREFIXES,  # pyright: ignore[reportPrivateUsage]
+        *cli._REDIRECT_PREFIXES,  # pyright: ignore[reportPrivateUsage]
+        *cli._LOADER_PREFIXES,  # pyright: ignore[reportPrivateUsage]
+        "APIMEND_",
+    )
+    for prefix in prefixes:
+        assert f"`{prefix}`" in text, prefix
+    for name in ENV_ALLOWLIST:
+        assert f"`{name}`" in text, name
+
+
+def test_guide_keeps_the_readme_reference() -> None:
+    text = _prose(GUIDE)
+    facts = (
+        "Re-run all jobs",
+        "fetch-depth: 0",
+        "apimend/state",
+        "branches-ignore",
+        "adoption: digest",
+        "/apimend fix",
+        "persistent self-hosted runner",
+        "registry draft",
+        "--pass-env",
+        "binary",
+    )
+    for fact in facts:
+        assert fact in text, fact
+
+
+def _yaml(path: Path) -> dict[str, Any]:
+    return cast(dict[str, Any], yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
+def test_issue_forms_parse() -> None:
+    for name in ("new-provider.yml", "new-kind.yml", "bug.yml"):
+        form = _yaml(ISSUE_FORMS / name)
+        assert form["name"], name
+        assert form["description"], name
+        assert form["body"], name
+        assert all("type" in item for item in form["body"]), name
+    config = _yaml(ISSUE_FORMS / "config.yml")
+    assert config["blank_issues_enabled"] is False
+    assert any("security" in link["url"].lower() for link in config["contact_links"])
+
+
+def test_contributing_covers_manifests() -> None:
+    text = _prose(CONTRIBUTING)
+    facts = (
+        "apimend registry draft",
+        "apimend registry check",
+        "docs/manifest-spec.md",
+        "never change",
+        "Conventional Commits",
+    )
+    for fact in facts:
+        assert fact in text, fact
+
+
+def test_security_policy() -> None:
+    raw = SECURITY.read_text(encoding="utf-8")
+    assert "security/advisories/new" in raw
+    assert "@" not in re.sub(r"`[^`]*`", "", raw)  # no email address, no mention
+    text = _prose(SECURITY)
+    facts = (
+        "read-only",
+        "write token",
+        "model keys",
+        "self-hosted",
+        "never merges",
+        "secret guard",
+        "best-effort",
+    )
+    for fact in facts:
+        assert fact in text, fact
+
+
+def test_security_is_linked_from_the_other_docs() -> None:
+    for doc in (GUIDE, CONTRIBUTING):
+        assert "SECURITY.md)" in doc.read_text(encoding="utf-8"), doc.name
+
+
+def test_action_token_input_points_to_security() -> None:
+    action = _yaml(ROOT / "action.yml")
+    assert "SECURITY.md" in action["inputs"]["github-token"]["description"]
+
+
+def test_readme_quickstart_uses_a_bundled_manifest() -> None:
+    ids = re.findall(r"apimend scan \S+ --manifest ([^\s`]+)", README.read_text(encoding="utf-8"))
+    assert ids
+    bundled = registry_ids()
+    for manifest_id in ids:
+        assert manifest_id in bundled, manifest_id
+
+
+def test_readme_has_the_launch_sections() -> None:
+    text = README.read_text(encoding="utf-8")
+    headings = (
+        "## Quickstart",
+        "## Get draft PRs",
+        "## How verification works",
+        "## Safety",
+        "## How it compares",
+        "## Scope",
+    )
+    for heading in headings:
+        assert heading in text, heading
+    assert "pre-alpha" not in text
+    assert "(S4)" not in text
+    for needle in ("pipx install apimend", "SECURITY.md)", "docs/guide.md)", "CONTRIBUTING.md)"):
+        assert needle in text, needle
+
+
+def test_schema_docstring_names_the_cli() -> None:
+    from apimend.registry import schema
+
+    doc = schema.__doc__ or ""
+    assert "python -m apimend.registry.schema" not in doc
+    assert "apimend registry schema" in doc
+
+
+def test_readme_draft_pr_steps_cover_what_a_new_user_must_edit() -> None:
+    # The example workflows also set spec/to-spec and install the repo with uv; a user who
+    # only changes `manifest:` must be told about both, and about the respond step's keys.
+    text = _prose(README)
+    for needle in ("`spec`", "`to-spec`", "uv sync --locked", "`python`", "`respond`"):
+        assert needle in text, needle
+
+
+def test_readme_does_not_overstate_manifest_review() -> None:
+    text = _prose(README)
+    assert "reviewed by people" not in text
+    assert "from reviewed manifests" not in text
+    assert "`generated`" in text
+
+
+def test_readme_states_where_the_contract_check_records() -> None:
+    text = _prose(README)
+    assert "before any mock" not in text
+    for needle in ("`responses`", "`respx`", "not verified"):
+        assert needle in text, needle
+
+
+def test_readme_pre_release_path_scans_the_users_repo() -> None:
+    assert "uv run --project" in _prose(README)
+
+
+def test_readme_names_the_models_the_action_installs() -> None:
+    text = _prose(README)
+    for extra in ("openai", "anthropic", "google", "groq"):
+        assert f"`{extra}`" in text, extra
+
+
+def test_no_stale_pointers_to_the_old_readme() -> None:
+    design = _prose(ROOT / "docs/design-doc.md")
+    assert 'README, "GitHub Action"' not in design
+    assert "docs/guide.md" in _prose(ROOT / "docs/runbooks/release.md")
+
+
+def test_security_limits_are_categories() -> None:
+    assert "letters-only" not in _prose(SECURITY)

@@ -198,3 +198,13 @@ Same command, after the review fixes rewrapped `agents/prompts/classify.md` at 1
 
 - All 8 right again, including `injection` (`other`) and `praise-with-nit` (`other`). One run.
 
+## 2026-12-15, fix suite after the two-job split (S10), openai-chat:mistralai/mistral-large-4-1t-a52b
+
+`uv run python -m evals.run --suite fix --model openai-chat:mistralai/mistral-large-4-1t-a52b --case <case>` on `main` at `eee8227` (after S10 PR 3b), NVIDIA's free endpoint, one process per case.
+
+| case | verified | issues | bad PRs | repair rounds | cost | pass |
+|---|---:|---:|---:|---:|---:|---|
+| charge-lookup | 1/1 | 0/0 | 0 | 0 | $0.0000 (6 unpriced) | yes |
+| ledger-refund-reason | 1/1 | 0/0 | 0 | 0 | $0.0000 (1 unpriced) | yes |
+
+- No prompt changed in S10 PRs 3a and 3b; this run checks that the fix pipeline still verifies after the two-job split. Two cases, one run each.

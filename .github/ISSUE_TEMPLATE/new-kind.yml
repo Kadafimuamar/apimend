@@ -1,0 +1,35 @@
+name: New kind or transform
+description: Propose a change kind or a fix (transform) apimend doesn't handle yet.
+title: "kind: <short name>"
+labels: [kind]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        A kind names a change an OpenAPI diff can't show; a transform is the deterministic
+        rewrite that fixes it. See CONTRIBUTING.md, "Add a kind or transform".
+  - type: textarea
+    id: change
+    attributes:
+      label: The API change
+      description: What changed, with a link to the provider's changelog or spec.
+    validations:
+      required: true
+  - type: textarea
+    id: before-after
+    attributes:
+      label: Before and after
+      description: A small Python snippet calling the old API, and the same snippet fixed.
+      render: python
+    validations:
+      required: true
+  - type: dropdown
+    id: fixability
+    attributes:
+      label: How far can a fix go on its own?
+      options:
+        - auto (a deterministic rewrite is always right)
+        - assisted (needs a model, verified)
+        - report_only (a human must decide)
+    validations:
+      required: true

@@ -54,7 +54,8 @@ inputs:
       Token for GitHub. In the prepare job give it a read-only token (contents, pull-requests
       and issues: read); in the publish job, the write token (contents, pull-requests and
       issues: write). Kept out of the environment the repo's tests start with. In prepare,
-      code in your repository or its dependencies can still reach the read-only token.
+      code in your repository or its dependencies can still reach the read-only token. See
+      SECURITY.md for what each job can reach.
     required: false
     default: ${{ github.token }}
   model-env:
