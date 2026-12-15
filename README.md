@@ -114,7 +114,9 @@ Locally, the same thing: `GITHUB_TOKEN=… uv run apimend run <repo> --github-re
 
 ### Revising PRs from review comments
 
-Copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respond.yml) too. When a collaborator comments on an open apimend PR, `apimend respond` pushes one verified revision to the PR branch and replies.
+Copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respond.yml) too. When a collaborator comments on an open apimend PR, apimend pushes one verified revision to the PR branch and replies.
+
+Like `apimend.yml`, it has two jobs. `respond` runs your tests with a read-only token and the model keys, and writes a plan. `publish` holds the write token, runs none of your code, re-checks the plan against its own event and GitHub, then pushes and replies. Give `publish` the same `manifest` as `respond` (and the same `working-directory`, if you set one).
 
 - Needs a fixer model (`models.fixer`) and a critic model (`models.critic`): without a critic every revision fails the `critic` check and nothing is pushed. Natural-language review comments also need a liaison model (`models.liaison`); `/apimend fix <instruction>` works without one. `models.default` covers all three.
 - Only commenters with write, maintain or admin access act (checked with GitHub's collaborator permission API, after the `OWNER` / `MEMBER` / `COLLABORATOR` association). Comments by anyone else are ignored and never answered. Bots and your own replies are ignored. If the token can't read collaborator permissions, every comment is ignored.

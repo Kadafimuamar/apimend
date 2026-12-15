@@ -1,6 +1,6 @@
 # S10 PR 3: two-job split for the Action (security review F2)
 
-Date: 2026-12-11. Status: draft for the owner's approval.
+Date: 2026-12-11. Status: PR 3a approved and merged (#22); the PR 3b design below is a draft for the owner's approval (2026-12-13).
 
 ## Intent
 
@@ -279,15 +279,123 @@ In one process (`apimend run`, and the unit tests), `run_github` = `prepare` fol
   numbers. `record_outcomes` gains a compute-only mode: prepare runs the learner and
   returns the outcomes without patching bodies.
 
-## PR 3b (respond), in outline
+## Design (PR 3b: respond)
 
-The same pattern. Prepare (read token, model keys, checkout of the default branch, PR
-head fetched by apimend) builds the revision and the reply into a `RespondPlan`: the PR
-number, head sha, diff, files, commit message and reply body. Publish re-checks that the
-PR still carries the `apimend` label and metadata, that its head is still the planned
-head sha, that the commenter's permission still holds, and that the diff passes the scope
-check and the secret guard. It then builds the commit on the head sha, pushes it to the
-PR branch (the push only succeeds while the head is unchanged) and posts the reply.
+PR 3a's pattern, applied to `respond`. The outline the owner approved on 2026-12-11 said:
+prepare builds the revision and the reply into a plan; publish re-checks the label and
+metadata, the head sha, the commenter's permission, the scope and the secret guard, then
+pushes with a lease and replies. The rest of this section is Claude's design from that
+outline (2026-12-13), with PR 3a's lessons applied: publish takes its inputs from its own
+job, never from the plan, and builds every marker itself.
+
+### The respond plan
+
+`RespondPlan`, next to `WritePlan` in `models/write_plan.py` (same strictness and caps).
+Both get a `kind` field (`"run"`, `"respond"`); `apimend publish` reads either and
+dispatches on it. Fields:
+
+- `version`, `kind`, `repo`, `workflow_run_id`, `workflow_run_attempt`, `run_id`.
+- `pr` (number), `head_ref`, `head_sha` (the PR head prepare fetched and built on).
+- `working_directory`: the repo relative to the git root. Publish compares it with its
+  own `working-directory` input and builds the commit in that folder.
+- `answered`: the comment ids the reply marks answered (at most `MAX_REPLY_ANSWERED`).
+- `requests`: how many change requests the reply reports (at most `len(answered)`).
+- `revision`: `None`, or the diff and files of one verified revision. A revision is only
+  planned when its verification passed (a model validator refuses a plan that says
+  otherwise).
+- `reply`: `None` (nothing to post: the event was ignored or nothing was unanswered),
+  or the reply's parts: the verification report, the notes and the cost line. Not a
+  rendered body: publish renders it with `render_reply`, using the commit sha it made
+  itself and whether its push lost the lease.
+
+Prepare always writes a plan, even an empty one, so the publish job's download never
+fails on an ignored event.
+
+### Prepare (the `respond` job)
+
+`respond_github` splits like `run_github`: `prepare_respond` does everything up to the
+push (screen the event, check the commenter and the PR, collect unanswered comments,
+classify, revise and verify) and returns a `RespondPlan`. `revise_pr` stops before the
+commit: it returns the head sha, diff, files and report. `respond_github` (local, one
+process) is prepare then publish, so both paths go through the same publish checks.
+
+`apimend respond --plan-out PATH` is prepare only. In the Action it needs the checkout
+at the workspace root, as `prepare` does. The job's token is read-only
+(contents, pull-requests and issues: read). It still fetches the PR branch and its base
+itself, with the full history the merge base needs (`fetch-depth: 0`).
+
+### Publish (the `publish` job, same command as PR 3a)
+
+The publish job has the same event payload as the respond job. Publish reads the event
+itself and takes the PR number from it, never from the plan. Every check runs before any
+write, and a failure refuses the plan with a `PlanRefused` naming it:
+
+1. The run: repository, run id and attempt match this job's (as in PR 3a). There is no
+   `GITHUB_SHA` check: on `pull_request_review` it is the PR's merge commit, not what
+   prepare checked out. Publish reads nothing from a checkout for a respond plan.
+2. The event: `screen_event` on this job's own payload passes, and its PR is `plan.pr`.
+3. The PR, live: open, labelled, with valid metadata, not from a fork, on the branch its
+   metadata names (`_pull_refusal`), and its head branch is `plan.head_ref`.
+4. The comments, live: every `answered` id is an unanswered comment on this PR
+   (`unanswered_comments`, replier = the PR's author) by a user with write access now.
+5. The revision, if any: publish fetches the PR head and base into a fresh scratch
+   repository (`fetch_refs`). If the head is no longer `head_sha`, nothing is pushed
+   and the reply says the branch moved, as today. Otherwise `commit_from_diff` builds
+   the commit on `head_sha` with the message `revision_message(run_id)`, and refuses
+   it unless the diff matches byte for byte and only regular files on the list change.
+   Both secret guards run (`find_commit_violations` and the diff-text check), and the
+   scope check: every file is one of the PR's files (merge base to head) or a test file,
+   never `conftest.py`.
+6. The reply text: no note, check summary or cost may carry an apimend marker (meta,
+   digest or reply), as for PR 3a's bodies.
+
+Then it pushes with the lease on `head_sha` (a lost lease is the "moved" reply) and posts
+the reply. Publish builds the reply marker from `run_id` and `answered`.
+
+### The Action and the example workflow
+
+- `command: respond` runs prepare and uploads the plan under the same artifact name as
+  `prepare`. `command: publish` is unchanged for the user.
+- `publish --base-only` prints `kind=` as well. For a respond plan it prints no base and
+  the Action skips the checkout step. Publish then ignores `--checkout`, `--manifest`
+  and `--config`: a respond plan names no manifest or config, and publish reads no
+  checkout. It uses `--working-directory` (see the plan's fields).
+- `examples/workflows/apimend-respond.yml` gets two jobs:
+  - `respond`: read-only token, model keys, the repo's setup, and today's `if:` filter;
+  - `publish`: write token, no model keys.
+
+  Final review change: the concurrency group moves to the workflow, so a whole respond →
+  publish run is serialized per PR. With a group per job, a second comment's `respond`
+  started as soon as the first `respond` ended, before the first reply was posted: it
+  re-planned the first comment (model and test cost) and its publish was refused. The
+  workflow group is `apimend-pr-<n>` only when the respond job's `if:` condition holds
+  (repeated in the group expression) and `apimend-run-<run id>` otherwise, so an
+  outsider's comment never joins or displaces a PR's run. A newer pending run may replace
+  an older pending one: that comment stays unanswered and the newer run answers it. Runs
+  that overlap anyway are safe: the lease and the live "still unanswered" check refuse
+  the later plan.
+
+### What a compromised respond job can still do (documented)
+
+- Push one guarded, in-scope commit to an open apimend PR's branch in answer to any
+  unanswered comment by a user with write access, even one that asked for nothing.
+  Deciding whether a review comment asks for a change needs the classifier model, which
+  publish does not have. A `/apimend fix` comment needs no model, but requiring one
+  would drop classifier-driven revisions.
+- Post a reply as the bot with text it chose (no apimend markers), as with PR bodies.
+- Mark those comments answered, so a later run does not act on them.
+
+It cannot push to any other branch, force-push, touch a file outside the PR's files and
+tests, change a credential, or answer a comment by someone without write access.
+
+### Tests
+
+The same shape as PR 3a:
+- a test for every publish refusal, with no write made;
+- an in-process test (prepare then publish);
+- a CliRunner test of the argument lists the entrypoint really passes;
+- an end-to-end test from the prepare CLI to the plan file to a strict publish;
+- the existing `respond` tests kept green through `respond_github`.
 
 ## Left to the builder
 

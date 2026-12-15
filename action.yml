@@ -7,9 +7,11 @@ inputs:
   command:
     description: >
       prepare: fix and verify in a job with a read-only token and the model keys, and
-      upload the plan. publish: in a second job with the write token and no repo code,
-      re-check the plan and open its PRs and issues. respond: answer a comment or review on
-      an apimend PR (use with issue_comment and pull_request_review events).
+      upload the plan. respond: the same for a comment or review on an apimend PR (use
+      with issue_comment and pull_request_review events): revise and verify, and upload
+      the plan. publish: in a second job with the write token and no repo code, re-check
+      the plan, then open its PRs and issues (after prepare) or push the revision and
+      reply (after respond).
     required: true
   manifest:
     description: >
@@ -17,7 +19,8 @@ inputs:
       registry manifest such as github/github-2026-03-10 (see `apimend registry list`).
       Required for every command. Give publish the same value as prepare: it reads the
       manifest from its own checkout of the run's commit (a path is relative to the
-      repository root) and refuses a plan that names another.
+      repository root) and refuses a plan that names another. (After respond, publish
+      does not read it.)
     required: true
     default: ""
   spec:
@@ -112,8 +115,10 @@ runs:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
     # A fresh checkout of the run's own commit, with no credentials kept: the only repo
     # content publish reads, and it runs none of it.
+    # A respond plan names no base commit (the base step prints kind=respond and no
+    # base): publish fetches the PR itself, so there is nothing to check out.
     - name: Check out the base commit
-      if: inputs.command == 'publish'
+      if: inputs.command == 'publish' && steps.base.outputs.kind == 'run'
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
         ref: ${{ steps.base.outputs.base }}
@@ -156,7 +161,7 @@ runs:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_PASS_ENV: ${{ inputs.pass-env }}
     - name: Upload the plan
-      if: inputs.command == 'prepare'
+      if: inputs.command == 'prepare' || inputs.command == 'respond'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: apimend-plan-${{ github.run_id }}-${{ github.run_attempt }}

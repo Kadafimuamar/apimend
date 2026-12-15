@@ -681,6 +681,27 @@ async def files_since(repo_dir: Path, base: str) -> list[str]:
     return sorted(name for name in out.split("\0") if name)
 
 
+async def files_between(git_root: Path, base: str, head: str, prefix: str) -> list[str]:
+    """Files under `prefix` (relative to `git_root`, `""` for all) that differ between
+    commits `base` and `head`, relative to `prefix`. A rename is its two paths."""
+    pathspec = [prefix] if prefix else []
+    out = await run_git(
+        [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            _check_rev(base),
+            _check_rev(head),
+            "--",
+            *pathspec,
+        ],
+        cwd=git_root,
+    )
+    lead = f"{prefix}/" if prefix else ""
+    return sorted(name[len(lead) :] for name in out.split("\0") if name and name.startswith(lead))
+
+
 async def merge_base(git_root: Path, a: str, b: str) -> str:
     """The best common ancestor of commits `a` and `b`."""
     result = await run_command(["git", "merge-base", _check_rev(a), _check_rev(b)], cwd=git_root)
@@ -858,6 +879,40 @@ async def _commit_verified(
     if committed != expected_diff or not changed.keys() <= _paths_under(prefix, files):
         raise SandboxError("the commit does not match the verified change; nothing was committed")
     return sha
+
+
+_ATTRIBUTES = ".gitattributes"
+
+
+async def write_attributes(git_root: Path, commit: str) -> int:
+    """Write `commit`'s `.gitattributes` files (regular files only) into the working tree
+    of `git_root`, a repository with no checkout, and return how many. Git then reads the
+    attributes a checkout of `commit` would have (a diff driver changes hunk headers),
+    without checking anything else out: no filter or other repo-configured command runs.
+    A path with a `.git` component (any case) is skipped."""
+    sha = await resolve_commit(git_root, commit)
+    listing = await run_git(["ls-tree", "-r", "-z", "--full-tree", sha], cwd=git_root)
+    written = 0
+    for entry in listing.split("\0"):
+        if not entry:
+            continue
+        meta, path = entry.split("\t", 1)
+        mode, kind, oid = meta.split(" ")
+        parts = path.split("/")
+        if (
+            parts[-1] != _ATTRIBUTES
+            or kind != "blob"
+            or mode not in ("100644", "100755")
+            or not _plain_relative(path)
+            or any(part.lower() == ".git" for part in parts)
+        ):
+            continue
+        text = await run_git(["cat-file", "blob", oid], cwd=git_root)
+        target = git_root.joinpath(*parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        written += 1
+    return written
 
 
 def _plain_relative(path: str) -> bool:

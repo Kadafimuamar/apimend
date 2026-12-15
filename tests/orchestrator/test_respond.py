@@ -8,139 +8,56 @@ works on a copy. Models are `FunctionModel`s.
 from __future__ import annotations
 
 import asyncio
-import copy
-import shutil
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Mapping
 from typing import Any, Literal
 
 import pytest
-from github_fake import API_URL, FakeGitHub
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from respond_world import (
+    ASK,
+    BRANCH,
+    CHECKOUT,
+    DOC_EDIT,
+    MANIFEST,
+    NEW_DOC,
+    NEW_SPEC,
+    OLD_DOC,
+    OLD_SPEC,
+    SAMPLE_REPO,
+    TOKEN,
+    Edit,
+    World,
+)
+from respond_world import add_comment as _comment
+from respond_world import event_for as _event
+from respond_world import git as _git
+from respond_world import models_for as _models
+from respond_world import output_model as _output
+from respond_world import target_for as _target
 from structlog.testing import capture_logs
 
 from apimend.agents.base import ModelSpec
 from apimend.agents.responder import Classification
 from apimend.config import ApimendConfig, Conventions, ModelRole
-from apimend.errors import GitHubError, MemoryStoreError
+from apimend.errors import GitHubError, MemoryStoreError, SandboxError
 from apimend.memory.store import MemoryStore, Snapshot
 from apimend.models import PRMeta, RepoMemory, ReviewComment
 from apimend.models.review import MAX_REQUESTS, ReplyMeta
-from apimend.orchestrator.github_run import GitHubTarget, run_github
+from apimend.models.write_plan import MAX_NOTE_CHARS, RespondPlan, parse_plan
 from apimend.orchestrator.respond import (
     MAX_CLASSIFIED,
-    RespondResult,
+    PreparedRespond,
     collect_requests,
     parse_fix_command,
+    prepare_respond,
     respond_github,
 )
+from apimend.orchestrator.respond_checks import RespondResult
+from apimend.orchestrator.respond_publish import RespondContext, publish_respond
 from apimend.registry.loader import load_manifest
 from apimend.registry.schema import Manifest
 from apimend.tools.github import MAX_REPLY_ANSWERED, parse_meta, parse_reply_meta, replace_meta
 from apimend.tools.openapi_spec import load_spec, load_spec_document
 from apimend.tools.sandbox import run_git
-
-ROOT = Path(__file__).resolve().parents[2]
-SAMPLE_REPO = ROOT / "examples" / "sample-repo"
-MANIFEST = ROOT / "src/apimend/registry/providers/acmepay/acmepay-2026-11-01.yaml"
-OLD_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-05-01.json"
-NEW_SPEC = ROOT / "tests/fixtures/acmepay/openapi-2026-11-01.json"
-BRANCH = "apimend/acmepay-2026-11-01"
-TOKEN = "ghs_FAKEtoken0123456789"
-CHECKOUT = "acme_shop/checkout.py"
-OLD_DOC = '    """Charge the cart and return the charge id."""'
-NEW_DOC = '    """Charge the cart and return the new charge id."""'
-ASK = "Say 'new charge id' in the checkout docstring."
-Edit = tuple[str, str, str]
-DOC_EDIT: Edit = (CHECKOUT, OLD_DOC, NEW_DOC)
-
-
-def _git(cwd: Path, *args: str) -> str:
-    return asyncio.run(run_git(list(args), cwd=cwd)).strip()
-
-
-@dataclass
-class World:
-    repo: Path
-    remote: Path  # the server root: <remote>/acme/shop.git
-    fake: FakeGitHub
-    head: str  # the PR head on the remote
-    python: Path
-
-    @property
-    def bare(self) -> Path:
-        return self.remote / "acme" / "shop.git"
-
-    def remote_head(self, branch: str = BRANCH) -> str:
-        return _git(self.bare, "rev-parse", f"refs/heads/{branch}")
-
-    @property
-    def replies(self) -> list[dict[str, Any]]:
-        return [
-            c.json
-            for c in self.fake.writes
-            if c.method == "POST" and c.path == f"/repos/{self.fake.repo}/issues/1/comments"
-        ]
-
-
-def _target(fake: FakeGitHub, remote: Path) -> GitHubTarget:
-    return GitHubTarget(
-        repo=fake.repo,
-        token=TOKEN,
-        api_url=API_URL,
-        server_url=remote.as_uri(),
-        transport=fake.transport,
-    )
-
-
-@pytest.fixture(scope="module")
-def template(tmp_path_factory: pytest.TempPathFactory, sample_python: Path) -> World:
-    root = tmp_path_factory.mktemp("respond")
-    repo = root / "repo"
-    shutil.copytree(
-        SAMPLE_REPO,
-        repo,
-        ignore=shutil.ignore_patterns(".venv", ".pytest_cache", "__pycache__", ".DS_Store"),
-    )
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "add", "-A")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "i")
-    remote = root / "remote"
-    (remote / "acme").mkdir(parents=True)
-    _git(remote / "acme", "init", "-q", "--bare", "shop.git")
-    fake = FakeGitHub()
-    asyncio.run(
-        run_github(
-            repo,
-            load_manifest(MANIFEST),
-            load_spec(OLD_SPEC),
-            load_spec_document(NEW_SPEC),
-            config=ApimendConfig(),
-            target=_target(fake, remote),
-            python=sample_python,
-        )
-    )
-    bare = remote / "acme" / "shop.git"
-    _git(repo, "push", "-q", str(bare), "main:refs/heads/main")
-    head = _git(bare, "rev-parse", f"refs/heads/{BRANCH}")
-    fake.set_pull(1, head_ref=BRANCH, head_sha=head, head_repo=fake.repo)
-    return World(repo=repo, remote=remote, fake=fake, head=head, python=sample_python)
-
-
-@pytest.fixture
-def world(template: World, tmp_path: Path) -> World:
-    repo, remote = tmp_path / "repo", tmp_path / "remote"
-    shutil.copytree(template.repo, repo, symlinks=True)
-    shutil.copytree(template.remote, remote, symlinks=True)
-    return World(
-        repo=repo,
-        remote=remote,
-        fake=copy.deepcopy(template.fake),
-        head=template.head,
-        python=template.python,
-    )
 
 
 def _respond(
@@ -166,88 +83,6 @@ def _respond(
             learned_store=learned_store,
         )
     )
-
-
-def _comment(
-    world: World,
-    body: str,
-    *,
-    kind: str = "comment",
-    association: str = "COLLABORATOR",
-    user_type: str = "User",
-) -> dict[str, Any]:
-    return world.fake.add_comment(1, body, kind=kind, association=association, user_type=user_type)
-
-
-def _event(comment: Mapping[str, Any], *, on_pr: bool = True) -> dict[str, Any]:
-    raw = {k: comment[k] for k in ("id", "user", "author_association", "body")}
-    if comment["kind"] == "review":
-        return {"action": "submitted", "review": raw, "pull_request": {"number": 1}}
-    issue: dict[str, Any] = {"number": 1}
-    if on_pr:
-        issue["pull_request"] = {"url": "https://api.github.test/pulls/1"}
-    return {"action": "created", "issue": issue, "comment": raw}
-
-
-def _output(args: Mapping[str, Any], calls: list[str] | None = None) -> FunctionModel:
-    """A model that answers with its structured output at once."""
-
-    def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        if calls is not None:
-            calls.append("called")
-        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, dict(args))])
-
-    return FunctionModel(answer)
-
-
-def _fixer(
-    edits: list[Edit],
-    *,
-    calls: list[str] | None = None,
-    first: Callable[[], Awaitable[None]] | None = None,
-    repair: list[Edit] | None = None,
-) -> FunctionModel:
-    """A Fixer that makes `edits` on its first revision call and `repair` on its second
-    (later calls edit nothing). `first` runs once, before the first edit."""
-    seen: list[str] = []
-
-    async def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        if calls is not None:
-            calls.append("called")
-        if not seen and first is not None:
-            await first()
-        if not any(isinstance(m, ModelResponse) for m in messages):
-            seen.append("call")
-        todo = edits if len(seen) == 1 else (repair or []) if len(seen) == 2 else []
-        done = sum(isinstance(m, ModelResponse) for m in messages)
-        if done < len(todo):
-            path, old, new = todo[done]
-            args = {"path": path, "old_text": old, "new_text": new}
-            return ModelResponse(parts=[ToolCallPart("edit_file", args)])
-        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"done": True})])
-
-    return FunctionModel(script)
-
-
-ACCEPT: dict[str, Any] = {"accept": True, "objections": []}
-
-
-def _models(
-    edits: list[Edit],
-    *,
-    classify: Mapping[str, Any] | None = None,
-    classifier_calls: list[str] | None = None,
-    fixer_calls: list[str] | None = None,
-    first: Callable[[], Awaitable[None]] | None = None,
-    repair: list[Edit] | None = None,
-) -> dict[ModelRole, ModelSpec]:
-    models: dict[ModelRole, ModelSpec] = {
-        "fixer": _fixer(edits, calls=fixer_calls, first=first, repair=repair),
-        "critic": _output(ACCEPT),
-    }
-    if classify is not None:
-        models["liaison"] = _output(classify, classifier_calls)
-    return models
 
 
 def _reply_meta(world: World) -> tuple[str, list[int]]:
@@ -703,8 +538,10 @@ def test_read_only_collaborator_comment_is_dropped_from_the_batch(world: World) 
     assert "apimend revision for 1 request." in world.replies[0]["body"]
     assert _reply_meta(world)[1] == [alice["id"], again["id"]]
     assert bob["id"] not in _reply_meta(world)[1]
-    # One permission request per distinct login, though alice wrote twice.
+    # One permission request per distinct login, though alice wrote twice; publish asks
+    # again, live, for the authors of the comments it answers (alice only).
     assert sorted(_permission_gets(world)) == [
+        f"/repos/{world.fake.repo}/collaborators/alice/permission",
         f"/repos/{world.fake.repo}/collaborators/alice/permission",
         f"/repos/{world.fake.repo}/collaborators/bob/permission",
     ]
@@ -952,3 +789,110 @@ def test_classifier_calls_are_capped_newest_first() -> None:
     assert classifier.seen == list(range(26, 6, -1))  # the newest 20
     # A slash command is recognised past the cap: it costs no model call.
     assert [(r.comment_ids, r.instruction) for r in requests] == [([1], "the oldest one")]
+
+
+# --- S10 PR 3b: prepare, then publish -------------------------------------------------
+
+
+def _prepare(world: World, event: Mapping[str, Any], models: Any = None) -> PreparedRespond:
+    return asyncio.run(
+        prepare_respond(
+            world.repo,
+            load_manifest(MANIFEST),
+            load_spec(OLD_SPEC),
+            load_spec_document(NEW_SPEC),
+            event=event,
+            config=ApimendConfig(conventions=Conventions(learn=True)),
+            target=_target(world.fake, world.remote),
+            working_directory=".",
+            workflow_run_id="77",
+            workflow_run_attempt="1",
+            python=world.python,
+            models=models,
+            use_llm=models is not None,
+        )
+    )
+
+
+def test_prepare_respond_writes_nothing(world: World) -> None:
+    comment = _comment(world, f"/apimend fix {ASK}")
+    writes = len(world.fake.writes)
+
+    prepared = _prepare(world, _event(comment), _models([DOC_EDIT]))
+
+    assert prepared.plan.revision is not None
+    assert prepared.plan.revision.files == [CHECKOUT]
+    assert prepared.plan.answered == [comment["id"]]
+    assert prepared.plan.head_sha == world.head
+    assert prepared.result.action == "replied"
+    assert len(world.fake.writes) == writes
+    assert world.remote_head() == world.head
+
+
+def test_respond_plan_survives_the_job_boundary(world: World) -> None:
+    comment = _comment(world, f"/apimend fix {ASK}")
+    event = _event(comment)
+    prepared = _prepare(world, event, _models([DOC_EDIT]))
+    ctx = RespondContext(
+        repo=world.fake.repo,
+        strict=True,
+        workflow_run_id="77",
+        workflow_run_attempt="1",
+        working_directory=".",
+        event=event,
+    )
+    plan = parse_plan(prepared.plan.model_dump_json())
+    assert isinstance(plan, RespondPlan)
+
+    result = asyncio.run(publish_respond(plan, target=_target(world.fake, world.remote), ctx=ctx))
+
+    new = world.remote_head()
+    assert _git(world.bare, "rev-parse", f"{new}^") == world.head
+    assert NEW_DOC in _git(world.bare, "show", f"{new}:{CHECKOUT}")
+    assert _git(world.bare, "log", "-1", "--format=%an", new) == "apimend"
+    run_id, answered = _reply_meta(world)
+    assert (run_id, answered) == (prepared.plan.run_id, [comment["id"]])
+    assert f"Pushed {new[:7]}: changed `{CHECKOUT}`" in world.replies[0]["body"]
+    assert result.revision is not None
+    assert result.revision.pushed == new
+
+
+def test_prepare_respond_ignored_event_plans_nothing(world: World) -> None:
+    comment = _comment(world, f"/apimend fix {ASK}", user_type="Bot")
+
+    prepared = _prepare(world, _event(comment))
+
+    assert prepared.plan.reply is None
+    assert prepared.plan.revision is None
+    assert prepared.result.action == "ignored"
+    assert world.replies == []
+
+
+def test_prepare_respond_too_large_revision_is_a_reply(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revision over the plan's caps is answered, not a crash with no plan."""
+    monkeypatch.setattr("apimend.orchestrator.respond.MAX_DIFF_CHARS", 10)
+    comment = _comment(world, f"/apimend fix {ASK}")
+
+    prepared = _prepare(world, _event(comment), _models([DOC_EDIT]))
+
+    assert prepared.plan.revision is None
+    assert prepared.plan.reply is not None
+    assert any("too large" in note for note in prepared.plan.reply.notes)
+
+
+def test_prepare_respond_caps_long_notes(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail() -> None:
+        raise SandboxError("git failed")
+
+    def long_note(exc: BaseException) -> str:
+        return "n" * 5000
+
+    monkeypatch.setattr("apimend.orchestrator.respond.error_note", long_note)
+    comment = _comment(world, f"/apimend fix {ASK}")
+
+    prepared = _prepare(world, _event(comment), _models([DOC_EDIT], first=fail))
+
+    assert prepared.plan.reply is not None
+    assert [len(n) for n in prepared.plan.reply.notes] == [MAX_NOTE_CHARS]

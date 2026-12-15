@@ -51,9 +51,10 @@ args=(
   "$cmd" "$INPUT_WORKING_DIRECTORY"
   --manifest "$INPUT_MANIFEST"
 )
-if [[ "$cmd" == "prepare" ]]; then
+if [[ "$cmd" == "prepare" || "$cmd" == "respond" ]]; then
   : "${RUNNER_TEMP:?apimend: RUNNER_TEMP is not set}"
-  # Publish reads working-directory relative to its own checkout at the workspace root.
+  # Both write the plan the publish job re-checks. Publish reads working-directory
+  # relative to its own checkout (or, for respond, its own fetch) at the workspace root.
   if [[ "$INPUT_WORKING_DIRECTORY" == /* ]]; then
     echo "apimend: apimend prepare in the Action needs the repository checked out at the workspace root, with working-directory and config relative to it" >&2
     exit 2

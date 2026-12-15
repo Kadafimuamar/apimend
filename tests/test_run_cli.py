@@ -8,7 +8,7 @@ import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from github_fake import API_URL, FakeGitHub
@@ -19,7 +19,10 @@ from apimend.cli import app
 from apimend.config import ApimendConfig
 from apimend.errors import ConfigError
 from apimend.models import DigestIssue, DigestState, RunState, WritePlan
+from apimend.models.write_plan import RespondPlan
 from apimend.orchestrator.github_run import GitHubTarget, RunResult
+from apimend.orchestrator.respond_checks import RespondResult
+from apimend.orchestrator.respond_publish import RespondContext
 from apimend.tools import sandbox
 from apimend.tools.sandbox import run_git
 
@@ -559,6 +562,7 @@ def _publish_env(**overrides: str | None) -> dict[str, str | None]:
         "GITHUB_RUN_ID": "4242",
         "GITHUB_RUN_ATTEMPT": "2",
         "GITHUB_SHA": "b" * 40,
+        "GITHUB_EVENT_NAME": "schedule",
         "APIMEND_MODEL_ENV_FILE": None,
         "GITHUB_STEP_SUMMARY": None,
         "APIMEND_GITHUB_API_URL": API_URL,
@@ -582,7 +586,13 @@ def test_publish_refuses_outside_actions(tmp_path: Path, traffic: FakeGitHub) ->
     plan = tmp_path / "plan.json"
     plan.write_text(_plan_text(tmp_path))
 
-    for missing in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA"):
+    for missing in (
+        "GITHUB_REPOSITORY",
+        "GITHUB_RUN_ID",
+        "GITHUB_RUN_ATTEMPT",
+        "GITHUB_SHA",
+        "GITHUB_EVENT_NAME",
+    ):
         result = _publish(plan, tmp_path, _publish_env(**{missing: None}))
 
         assert result.exit_code == 1
@@ -614,7 +624,7 @@ def test_publish_base_only_prints_the_sha_and_sends_nothing(
     result = _publish(plan, tmp_path, _publish_env(GITHUB_TOKEN=None), "--base-only")
 
     assert result.exit_code == 0, result.stderr
-    assert result.stdout.strip() == f"base={'b' * 40}"
+    assert result.stdout.strip() == f"base={'b' * 40}\nkind=run"
     assert traffic.calls == []
 
     other = _publish(plan, tmp_path, _publish_env(GITHUB_SHA="c" * 40), "--base-only")
@@ -633,7 +643,7 @@ def test_publish_needs_checkout_unless_base_only(tmp_path: Path, traffic: FakeGi
     )
 
     assert base.exit_code == 0, base.stderr
-    assert base.stdout.strip() == f"base={'b' * 40}"
+    assert base.stdout.strip() == f"base={'b' * 40}\nkind=run"
 
     send = runner.invoke(app, ["publish", str(plan)], env=_publish_env())
 
@@ -696,4 +706,135 @@ def test_publish_refuses_a_malformed_plan(
     assert result.exit_code == 1
     assert "plan refused (plan file)" in result.stderr
     assert named in result.stderr
+    assert traffic.calls == []
+
+
+# --- S10 PR 3b: publish for a respond plan --------------------------------------------
+
+RESPOND_EVENT: dict[str, Any] = {
+    "action": "created",
+    "issue": {"number": 1, "pull_request": {"url": "https://api.github.test/pulls/1"}},
+    "comment": {
+        "id": 5,
+        "body": "/apimend fix x",
+        "author_association": "COLLABORATOR",
+        "user": {"login": "alice", "type": "User"},
+    },
+}
+
+
+def _respond_plan(tmp_path: Path, *, reply: bool) -> Path:
+    plan: dict[str, Any] = {
+        "version": 1,
+        "kind": "respond",
+        "repo": "acme/shop",
+        "workflow_run_id": "4242",
+        "workflow_run_attempt": "2",
+        "run_id": "a" * 32,
+        "pr": 1 if reply else 0,
+        "head_ref": "apimend/acmepay-2026-11-01" if reply else "",
+        "head_sha": "d" * 40 if reply else "",
+        "working_directory": ".",
+        "answered": [5] if reply else [],
+        "requests": 1 if reply else 0,
+        "revision": None,
+        "reply": {"verification": None, "notes": ["n"], "cost": None} if reply else None,
+    }
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    return path
+
+
+def _event_file(tmp_path: Path) -> Path:
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps(RESPOND_EVENT))
+    return path
+
+
+def test_publish_cli_base_only_respond_plan(tmp_path: Path, traffic: FakeGitHub) -> None:
+    plan = _respond_plan(tmp_path, reply=True)
+    env = _publish_env(GITHUB_TOKEN=None, GITHUB_SHA="c" * 40, GITHUB_EVENT_NAME="issue_comment")
+
+    result = runner.invoke(app, ["publish", str(plan), "--base-only"], env=env)
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == "kind=respond"
+    assert traffic.calls == []
+
+
+def test_publish_cli_respond_plan(
+    tmp_path: Path, traffic: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = _respond_plan(tmp_path, reply=True)
+    seen: dict[str, Any] = {}
+
+    async def fake(
+        given: RespondPlan, *, target: GitHubTarget, ctx: RespondContext
+    ) -> RespondResult:
+        seen.update(plan=given, target=target, ctx=ctx)
+        return RespondResult(action="replied", reason="revision", reply_id=9)
+
+    monkeypatch.setattr(cli, "publish_respond", fake)
+    env = _publish_env(
+        GITHUB_EVENT_PATH=str(_event_file(tmp_path)), GITHUB_EVENT_NAME="issue_comment"
+    )
+
+    result = runner.invoke(app, ["publish", str(plan), "--working-directory", "svc"], env=env)
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == "replied: revision"
+    ctx = seen["ctx"]
+    assert ctx.strict
+    assert ctx.event == RESPOND_EVENT
+    assert ctx.working_directory == "svc"
+    assert (ctx.repo, ctx.workflow_run_id, ctx.workflow_run_attempt) == ("acme/shop", "4242", "2")
+    assert seen["plan"].pr == 1
+    assert seen["target"].token == TOKEN
+
+
+def test_publish_cli_empty_respond_plan(tmp_path: Path, traffic: FakeGitHub) -> None:
+    plan = _respond_plan(tmp_path, reply=False)
+    env = _publish_env(
+        GITHUB_EVENT_PATH=str(_event_file(tmp_path)), GITHUB_EVENT_NAME="issue_comment"
+    )
+
+    result = runner.invoke(app, ["publish", str(plan)], env=env)
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == "nothing_to_do: nothing to publish"
+    assert traffic.calls == []
+
+
+@pytest.mark.parametrize("event_name", ["issue_comment", "pull_request_review"])
+def test_publish_refuses_a_run_plan_in_a_comment_run(
+    tmp_path: Path, traffic: FakeGitHub, event_name: str
+) -> None:
+    # The plan's kind is the plan's own claim: a comment run publishes only a respond
+    # plan, whatever the plan says, before --base-only prints anything.
+    plan = tmp_path / "plan.json"
+    plan.write_text(_plan_text(tmp_path))
+    env = _publish_env(GITHUB_TOKEN=None, GITHUB_EVENT_NAME=event_name)
+
+    for extra in (("--base-only",), ()):
+        result = _publish(plan, tmp_path, env, *extra)
+
+        assert result.exit_code == 1
+        assert "plan refused (kind)" in result.stderr
+        assert "base=" not in result.stdout
+    assert traffic.calls == []
+
+
+@pytest.mark.parametrize("event_name", ["schedule", "workflow_dispatch"])
+def test_publish_refuses_a_respond_plan_outside_a_comment_run(
+    tmp_path: Path, traffic: FakeGitHub, event_name: str
+) -> None:
+    plan = _respond_plan(tmp_path, reply=True)
+    env = _publish_env(GITHUB_EVENT_PATH=str(_event_file(tmp_path)), GITHUB_EVENT_NAME=event_name)
+
+    for extra in (("--base-only",), ()):
+        result = runner.invoke(app, ["publish", str(plan), *extra], env=env)
+
+        assert result.exit_code == 1
+        assert "plan refused (kind)" in result.stderr
+        assert "kind=respond" not in result.stdout
     assert traffic.calls == []

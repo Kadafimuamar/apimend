@@ -22,7 +22,6 @@ from apimend.models import (
     ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEvent,
-    ChangeRequest,
     ChangeTypeSpec,
     Decision,
     Delivery,
@@ -389,6 +388,14 @@ _NOT_VERIFIED = "The revision did not pass verification. Nothing was pushed."
 _NOTHING_PUSHED = "Nothing was pushed."
 
 
+def too_large_note(files: int, chars: int) -> str:
+    """The reply when a verified revision is over what a respond plan can carry."""
+    return (
+        f"The revision is too large to publish ({files} files, {chars} diff characters). "
+        "Nothing was pushed; ask for a smaller change."
+    )
+
+
 def release_mismatch_note(pr_release: str, ran_release: str) -> str:
     """The reply when the workflow's manifest is for another release than the PR."""
     pr, ran = _inert_refs(_cell(pr_release)), _inert_refs(_cell(ran_release))
@@ -411,16 +418,15 @@ def _reply_checks(report: VerificationReport | None) -> list[str]:
     return _verification_section(shown)
 
 
-def render_reply(
-    result: RevisionResult, requests: Sequence[ChangeRequest], run_id: str, cost: str | None
-) -> str:
+def render_reply(result: RevisionResult, request_count: int, run_id: str, cost: str | None) -> str:
     """The reply to a batch of review requests: deterministic text only (no model or
     comment text), ending with the run id and cost. The reply marker is added by
-    `GitHubClient.post_reply`."""
-    n = len(requests)
+    `GitHubClient.post_reply`. Notes and cost come from a respond plan, which publish
+    does not trust: they are made inert (no link, mention, reference or HTML)."""
+    n = request_count
     lines = [f"apimend revision for {n} {'request' if n == 1 else 'requests'}.", ""] if n else []
     report = result.verification
-    notes = result.notes
+    notes = [_untrusted(note) for note in result.notes]
     if result.moved:
         lines += [_MOVED, ""]
     elif result.pushed is not None:
@@ -437,7 +443,7 @@ def render_reply(
         lines += ["## Notes", "", *(f"- {note}" for note in notes), ""]
     footer = f"Run `{_code(run_id)}`"
     if cost:
-        footer += f" · LLM cost: {_cell(cost)}"
+        footer += f" · LLM cost: {_untrusted(cost)}"
     lines += ["---", "", footer, "", _NEVER_MERGES]
     return "\n".join(lines) + "\n"
 

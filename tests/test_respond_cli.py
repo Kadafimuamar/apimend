@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,10 @@ from typer.testing import CliRunner, Result
 from apimend import cli
 from apimend.cli import app
 from apimend.errors import GitHubError
-from apimend.orchestrator.respond import RespondResult
+from apimend.models.write_plan import PlannedReply, RespondPlan, parse_plan
+from apimend.orchestrator.respond import PreparedRespond
+from apimend.orchestrator.respond_checks import RespondResult
+from apimend.tools.sandbox import run_git
 
 ROOT = Path(__file__).resolve().parents[1]
 OPTIONS = [
@@ -182,3 +186,108 @@ def test_respond_cli_filters_the_event_before_loading_anything(
     assert result.exit_code == 0, result.output
     assert f"ignored: {reason}" in result.stdout
     assert seen == {}
+
+
+# --- S10 PR 3b: respond --plan-out (the read-only prepare job) ------------------------
+
+WORKSPACE_ROOT = "apimend prepare in the Action needs the repository checked out"
+
+
+def _git_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    asyncio.run(run_git(["init", "-q"], cwd=repo))
+    return repo
+
+
+def _planned() -> RespondPlan:
+    return RespondPlan(
+        version=1,
+        kind="respond",
+        repo="acme/shop",
+        workflow_run_id="4242",
+        workflow_run_attempt="1",
+        run_id="a" * 32,
+        pr=1,
+        head_ref="apimend/acmepay-2026-11-01",
+        head_sha="d" * 40,
+        working_directory=".",
+        answered=[5],
+        requests=1,
+        revision=None,
+        reply=PlannedReply(verification=None, notes=["n"], cost=None),
+    )
+
+
+def test_respond_cli_plan_out_writes_the_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _git_repo(tmp_path)
+    plan = _planned()
+    seen: dict[str, Any] = {}
+
+    async def fake(*args: Any, **kwargs: Any) -> PreparedRespond:
+        seen.update(kwargs)
+        return PreparedRespond(plan=plan, result=RespondResult(action="replied", reason="revision"))
+
+    monkeypatch.setattr(cli, "prepare_respond", fake)
+    _stub(monkeypatch, AssertionError("respond_github must not run"))
+    out = tmp_path / "plan.json"
+    env = {**ENV, "GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "1"}
+
+    result = _invoke(repo, env, "--event", str(_event(tmp_path)), "--plan-out", str(out))
+
+    assert result.exit_code == 0, result.output
+    assert "replied: revision" in result.stdout
+    assert out.stat().st_mode & 0o777 == 0o600
+    assert parse_plan(out.read_text()) == plan
+    assert (seen["working_directory"], seen["workflow_run_id"], seen["workflow_run_attempt"]) == (
+        ".",
+        "4242",
+        "1",
+    )
+
+
+def test_respond_cli_plan_out_ignored_event(tmp_path: Path) -> None:
+    repo = _git_repo(tmp_path)
+    bot = {
+        **COMMENT_EVENT,
+        "comment": {**COMMENT_EVENT["comment"], "user": {"login": "x[bot]", "type": "Bot"}},
+    }
+    out = tmp_path / "plan.json"
+    no_manifest = ["--manifest", str(tmp_path / "missing.yaml")]
+
+    result = runner.invoke(
+        app,
+        [
+            "respond",
+            str(repo),
+            *no_manifest,
+            "--event",
+            str(_event(tmp_path, bot)),
+            "--plan-out",
+            str(out),
+        ],
+        env=ENV,
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("ignored: ")
+    plan = parse_plan(out.read_text())
+    assert isinstance(plan, RespondPlan)
+    assert (plan.reply, plan.revision, plan.pr, plan.repo) == (None, None, 0, "acme/shop")
+
+
+def test_respond_cli_plan_out_needs_workspace_root_in_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _git_repo(tmp_path)
+    _stub(monkeypatch, AssertionError("must not run"))
+    out = tmp_path / "plan.json"
+    env = {**ENV, "GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": str(tmp_path)}
+
+    result = _invoke(repo, env, "--event", str(_event(tmp_path)), "--plan-out", str(out))
+
+    assert result.exit_code == 1
+    assert WORKSPACE_ROOT in result.stderr
+    assert not out.exists()

@@ -49,7 +49,7 @@ from apimend.models.memory import (
     PRMeta,
     TrackedItem,
 )
-from apimend.models.write_plan import PlannedDigest, PlannedPullRequest, WritePlan
+from apimend.models.write_plan import PlannedDigest, PlannedPullRequest, RespondPlan, WritePlan
 from apimend.orchestrator import policy
 from apimend.orchestrator.features import digest_entry, is_migration, publish_digest
 from apimend.orchestrator.memory_run import (
@@ -176,13 +176,30 @@ def planned_draft(pr: PlannedPullRequest, manifest: Manifest, autonomy: Autonomy
 
 
 def _check_run(plan: WritePlan, ctx: PublishContext) -> None:
-    if plan.repo != ctx.repo:
-        raise PlanRefused(
-            f"plan refused (repo): the plan is for {_shown(plan.repo)}, not {ctx.repo!r}"
-        )
-    if not ctx.strict:
+    check_run(
+        plan,
+        repo=ctx.repo,
+        strict=ctx.strict,
+        workflow_run_id=ctx.workflow_run_id,
+        workflow_run_attempt=ctx.workflow_run_attempt,
+    )
+
+
+def check_run(
+    plan: WritePlan | RespondPlan,
+    *,
+    repo: str,
+    strict: bool,
+    workflow_run_id: str | None,
+    workflow_run_attempt: str | None,
+) -> None:
+    """Re-check 1, for either kind of plan: its repository is this job's and, when
+    strict, it was written by this workflow run and attempt."""
+    if plan.repo != repo:
+        raise PlanRefused(f"plan refused (repo): the plan is for {_shown(plan.repo)}, not {repo!r}")
+    if not strict:
         return
-    expected = (ctx.workflow_run_id, ctx.workflow_run_attempt)
+    expected = (workflow_run_id, workflow_run_attempt)
     planned = (plan.workflow_run_id, plan.workflow_run_attempt)
     if None in expected or planned != expected:
         raise PlanRefused(
@@ -295,6 +312,16 @@ def _load_inputs(plan: WritePlan, ctx: PublishContext) -> PublishInputs:
 def _shown(value: str) -> str:
     """An untrusted plan value for a refusal message: quoted, and cut at 100 chars."""
     return repr(value if len(value) <= 100 else value[:100] + "...")
+
+
+shown = _shown
+
+
+def check_no_markers(text: str, what: str) -> None:
+    """Refuse plan text carrying an apimend marker (metadata, digest or reply): later
+    runs trust those markers, so only publish writes them."""
+    if any(prefix in text for prefix in (META_PREFIX, DIGEST_PREFIX, REPLY_PREFIX)):
+        raise PlanRefused(f"plan refused (markers): {what} carries an apimend marker")
 
 
 def _checkout_relative(value: str, what: str) -> str:
