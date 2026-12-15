@@ -84,6 +84,27 @@ The examples pin `manohosnyy/apimend@v0.1.0`; for the strictest setup, pin that 
 commit SHA instead. Every command, input and option is in
 [docs/guide.md](docs/guide.md).
 
+## What needs a model
+
+Many API changes are fixed without any model or API key. A change is fixed by a deterministic
+rewrite when its manifest marks it `auto` and every step is one of these transforms:
+`rename_field`, `replace_operation`, `bump_version`, `change_default`, `change_enum`,
+`remove_field`, `move_field`, `change_auth_header` and `rename_symbol`, plus
+`payload_shape_change` in webhook handlers. Even then, a call site the rewrite can't prove safe
+is left alone.
+
+Everything else needs a model:
+
+- `assisted` changes: new required fields, type changes, new headers, error handling, or a
+  manifest's free-form guidance;
+- call sites the rewrite can't prove: URLs built across functions, wrapper clients, base URLs
+  from settings;
+- revising a PR from review comments.
+
+Without a model, those become an issue for a human instead of a PR. `scan` needs no model
+either. Which models have passed each role's evals, and a tested setup on free tiers:
+[docs/models.md](docs/models.md).
+
 ## How verification works
 
 A fix becomes a PR only if it passes these checks, all run on your repository:
