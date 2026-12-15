@@ -165,3 +165,11 @@ def test_readme_has_the_launch_sections() -> None:
     assert "(S4)" not in text
     for needle in ("pipx install apimend", "SECURITY.md)", "docs/guide.md)", "CONTRIBUTING.md)"):
         assert needle in text, needle
+
+
+def test_schema_docstring_names_the_cli() -> None:
+    from apimend.registry import schema
+
+    doc = schema.__doc__ or ""
+    assert "python -m apimend.registry.schema" not in doc
+    assert "apimend registry schema" in doc

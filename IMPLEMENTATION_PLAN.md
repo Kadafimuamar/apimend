@@ -268,13 +268,15 @@ Run as a test, not live: `test_s9_demo_one_release_three_outcomes` (manifest `te
 **Goal:** something strangers can install and trust.
 
 **Tasks**
-- [ ] README: problem, 60-second quickstart, how verification works, safety guarantees, comparison with Dependabot and coding agents.
+- [x] README: problem, 60-second quickstart, how verification works, safety guarantees, comparison with Dependabot and coding agents.
+  - PR 4 (docs) done; the full reference moved to `docs/guide.md`.
 - [ ] Model capability matrix published from evals (which models pass which roles).
 - [ ] Dogfood on 3–5 real open-source Python repos that use Stripe, GitHub or OpenAI APIs, running on **forks**; only open upstream PRs with maintainer interest.
-- [ ] `CONTRIBUTING.md` with a "write a manifest" guide; issue templates for new providers and kinds.
+- [x] `CONTRIBUTING.md` with a "write a manifest" guide; issue templates for new providers and kinds.
+  - PR 4 (docs) done, with `SECURITY.md`.
 - [ ] Release: PyPI package, GitHub Marketplace Action, versioned JSON Schema for manifests.
   - Plumbing done in PR 1; publishing is the owner's per `docs/runbooks/release.md`.
-- [ ] Security review of the Action's permissions, sandbox and secret guard.
+- [x] Security review of the Action's permissions, sandbox and secret guard.
   - PR 2 (sandbox and Action hardening) done; PR 2b (secret guard, prompt data blocks and registry free-text lint hardening) done; PR 3a (two-job split of `run`) done; PR 3b (two-job split of `respond`) done.
 
 **Done when**

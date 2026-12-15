@@ -47,26 +47,39 @@
 ```python
 DOCS = (ROOT / "docs/guide.md",)
 
+
 def test_relative_links_resolve() -> None:
     for doc in DOCS:
         for target in _relative_links(doc):
             assert (doc.parent / target).exists(), f"{doc.name}: {target}"
 
+
 def test_guide_model_env_refusals_match_the_cli() -> None:
     text = (ROOT / "docs/guide.md").read_text(encoding="utf-8")
     from apimend import cli
     from apimend.tools.sandbox import ENV_ALLOWLIST
+
     for name in (*cli._OWN_CREDENTIALS, *cli._REDIRECT_NAMES):
         assert name in text, name
     for prefix in (*cli._OWN_PREFIXES, *cli._REDIRECT_PREFIXES, *cli._LOADER_PREFIXES, "APIMEND_"):
         assert prefix in text, prefix
     assert "PATH" in text and "HOME" in text and len(ENV_ALLOWLIST) > 2
 
+
 def test_guide_keeps_the_readme_reference() -> None:
     text = (ROOT / "docs/guide.md").read_text(encoding="utf-8")
-    for fact in ("Re-run all jobs", "fetch-depth: 0", "apimend/state", "branches-ignore",
-                 "adoption: digest", "/apimend fix", "persistent self-hosted runner",
-                 "registry draft", "--pass-env", "binary"):
+    for fact in (
+        "Re-run all jobs",
+        "fetch-depth: 0",
+        "apimend/state",
+        "branches-ignore",
+        "adoption: digest",
+        "/apimend fix",
+        "persistent self-hosted runner",
+        "registry draft",
+        "--pass-env",
+        "binary",
+    ):
         assert fact in text, fact
 ```
 
@@ -93,14 +106,22 @@ def test_guide_keeps_the_readme_reference() -> None:
 ```python
 def test_readme_quickstart_uses_a_bundled_manifest() -> None:
     from apimend.registry.loader import registry_ids
+
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     ids = re.findall(r"apimend scan \S+ --manifest (\S+)", text)
     assert ids and all(i in registry_ids() for i in ids)
 
+
 def test_readme_has_the_launch_sections() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
-    for heading in ("## Quickstart", "## Get draft PRs", "## How verification works",
-                    "## Safety", "## How it compares", "## Scope"):
+    for heading in (
+        "## Quickstart",
+        "## Get draft PRs",
+        "## How verification works",
+        "## Safety",
+        "## How it compares",
+        "## Scope",
+    ):
         assert heading in text, heading
     assert "pre-alpha" not in text and "(S4)" not in text
     assert "pipx install apimend" in text and "SECURITY.md" in text and "docs/guide.md" in text
@@ -126,6 +147,7 @@ def test_readme_has_the_launch_sections() -> None:
 ```python
 FORMS = ("new-provider.yml", "new-kind.yml", "bug.yml")
 
+
 def test_issue_forms_parse() -> None:
     folder = ROOT / ".github/ISSUE_TEMPLATE"
     for name in FORMS:
@@ -136,10 +158,16 @@ def test_issue_forms_parse() -> None:
     assert config["blank_issues_enabled"] is False
     assert any("security" in link["url"].lower() for link in config["contact_links"])
 
+
 def test_contributing_covers_manifests() -> None:
     text = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
-    for fact in ("apimend registry draft", "apimend registry check", "docs/manifest-spec.md",
-                 "never change", "Conventional Commits"):
+    for fact in (
+        "apimend registry draft",
+        "apimend registry check",
+        "docs/manifest-spec.md",
+        "never change",
+        "Conventional Commits",
+    ):
         assert fact in text, fact
 ```
 
@@ -164,9 +192,17 @@ def test_security_policy() -> None:
     text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
     assert "security/advisories/new" in text
     assert "@" not in re.sub(r"`[^`]*`", "", text)  # no email, no mention
-    for fact in ("read-only", "write token", "model keys", "self-hosted", "never merges",
-                 "secret guard", "best-effort"):
+    for fact in (
+        "read-only",
+        "write token",
+        "model keys",
+        "self-hosted",
+        "never merges",
+        "secret guard",
+        "best-effort",
+    ):
         assert fact in text, fact
+
 
 def test_action_token_input_points_to_security() -> None:
     action = yaml.safe_load((ROOT / "action.yml").read_text(encoding="utf-8"))
@@ -191,6 +227,7 @@ def test_action_token_input_points_to_security() -> None:
 ```python
 def test_schema_docstring_names_the_cli() -> None:
     from apimend.registry import schema
+
     assert "python -m apimend.registry.schema" not in (schema.__doc__ or "")
     assert "apimend registry schema" in (schema.__doc__ or "")
 ```

@@ -9,7 +9,7 @@ Later slices widen `Transform`. Unknown keys are rejected, so a
 manifest using a feature this version doesn't support fails loudly instead of being
 half-understood.
 
-`python -m apimend.registry.schema` prints the JSON Schema.
+`apimend registry schema` prints the JSON Schema.
 """
 
 from __future__ import annotations

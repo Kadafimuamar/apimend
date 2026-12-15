@@ -18,6 +18,7 @@ First public release.
 - Agent pipeline (Analyst, Planner, Fixer, Verifier, Liaison) with structured output and model-agnostic `provider:model` configuration (`apimend fix`).
 - Manifest drafting: `apimend registry draft <provider> --from <v> --to <v>` diffs two provider spec versions with oasdiff and drafts a `generated` manifest (optionally enriched by an LLM) for human review.
 - Webhook handlers: code that parses provider webhook payloads is found and fixed (`payload_shape_change`), verified against payloads generated from the new spec.
+- Documentation for launch: a README with a keyless quickstart, `docs/guide.md` (every command, Action input and setting), `CONTRIBUTING.md` with a manifest-writing guide, `SECURITY.md` (reporting, the two-job security model, accepted risks and best-effort limits) and issue forms for new providers, new kinds and bugs.
 - Liaison delivery: verified pull requests, issues and digests with conservative autonomy routing, and `apimend respond` for review feedback.
 - Repo memory kept as metadata only (`.apimend/` locally, the `apimend/state` branch in CI).
 - GitHub Action (composite) and example workflows, and a migration eval benchmark.
