@@ -5,7 +5,7 @@ releases, new kinds and transforms, and bug reports with a small reproduction. O
 with one of the templates first for anything larger than a fix, so we can agree on the shape
 before you write it.
 
-Security problems go through SECURITY.md, never a public issue.
+Security problems go through [SECURITY.md](SECURITY.md), never a public issue.
 
 ## Set up
 

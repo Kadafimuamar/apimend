@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs/guide.md"
 CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 ISSUE_FORMS = ROOT / ".github/ISSUE_TEMPLATE"
-DOCS: tuple[Path, ...] = (GUIDE, CONTRIBUTING)
+SECURITY = ROOT / "SECURITY.md"
+DOCS: tuple[Path, ...] = (GUIDE, CONTRIBUTING, SECURITY)
 
 _LINK = re.compile(r"\]\(([^)\s]+)\)")
 
@@ -108,3 +109,31 @@ def test_contributing_covers_manifests() -> None:
     )
     for fact in facts:
         assert fact in text, fact
+
+
+def test_security_policy() -> None:
+    raw = SECURITY.read_text(encoding="utf-8")
+    assert "security/advisories/new" in raw
+    assert "@" not in re.sub(r"`[^`]*`", "", raw)  # no email address, no mention
+    text = _prose(SECURITY)
+    facts = (
+        "read-only",
+        "write token",
+        "model keys",
+        "self-hosted",
+        "never merges",
+        "secret guard",
+        "best-effort",
+    )
+    for fact in facts:
+        assert fact in text, fact
+
+
+def test_security_is_linked_from_the_other_docs() -> None:
+    for doc in (GUIDE, CONTRIBUTING):
+        assert "SECURITY.md)" in doc.read_text(encoding="utf-8"), doc.name
+
+
+def test_action_token_input_points_to_security() -> None:
+    action = _yaml(ROOT / "action.yml")
+    assert "SECURITY.md" in action["inputs"]["github-token"]["description"]

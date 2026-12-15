@@ -2,7 +2,8 @@
 
 The reference behind the [README](../README.md): every command, the GitHub Action and its
 inputs, configuration, and what apimend keeps between runs. For the design behind it, see the
-[design doc](design-doc.md); for the manifest format, the [manifest spec](manifest-spec.md).
+[design doc](design-doc.md); for the manifest format, the [manifest spec](manifest-spec.md); for
+the security model, [SECURITY.md](../SECURITY.md).
 
 ## Contents
 
@@ -76,7 +77,8 @@ uv run apimend registry check registry-drafts/stripe/stripe-2026-09-30.endive.ya
 A version is the provider's API version (Stripe `info.version`, GitHub's API date, OpenAI's spec
 snapshot date), optionally `@<tag or commit>`. The draft pins both specs by commit permalink and
 sha256, so `scan`, `fix` and `run` need no `--spec` for it. Review a draft, delete the changes
-you did not check, then set `provenance: community` and `reviewed_by`.
+you did not check, then set `provenance: community` and `reviewed_by`. See
+[CONTRIBUTING.md](../CONTRIBUTING.md) for the whole manifest workflow.
 
 ### Webhook handlers
 
@@ -192,7 +194,7 @@ finds no plan for the new attempt and fails. `command: run` is gone from the Act
 | `working-directory` | all | The consumer repository or a subdirectory of it, relative to the repository root (default `.`). |
 | `python` | `prepare`, `respond` | Interpreter for the repo's tests (default `<working-directory>/.venv`). |
 | `pass-env` | `prepare`, `respond` | Space-separated names of environment variables the repo's tests need. |
-| `github-token` | all | Read-only in `prepare`/`respond`, the write token in `publish` (default `github.token`). |
+| `github-token` | all | Read-only in `prepare`/`respond`, the write token in `publish` (default `github.token`). See [SECURITY.md](../SECURITY.md). |
 | `model-env` | `prepare`, `respond` | Model keys, one `NAME=value` per line (below). `publish` refuses any. |
 
 ## Model keys in the Action (`model-env`)
