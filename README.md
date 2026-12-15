@@ -45,10 +45,6 @@ need a human. Under each change are the call sites it affects, as `file:line:col
 style. `scan` makes no edits. Without a model it also prints
 `note: LLM analysis off: no model chosen`: the deterministic analysis above needs none.
 
-Before the 0.1.0 release is on PyPI, use a clone of this repository instead: from your
-repository, run
-`uv run --project /path/to/apimend apimend scan . --manifest github/github-2026-03-10`.
-
 ## Get draft PRs (about 10 minutes)
 
 The GitHub Action runs apimend on a schedule and opens a draft PR for each API release your
@@ -76,8 +72,8 @@ copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respo
 the same edits, and the same `model-env` on its `respond` step) and comment
 `/apimend fix <instruction>` on the PR: apimend pushes one verified revision and replies.
 
-The examples pin `manohosnyy/apimend@v0.1.0`, which resolves once that release is published;
-until then pin a commit SHA. Every command, input and option is in
+The examples pin `manohosnyy/apimend@v0.1.0`; for the strictest setup, pin that release's
+commit SHA instead. Every command, input and option is in
 [docs/guide.md](docs/guide.md).
 
 ## How verification works

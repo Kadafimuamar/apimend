@@ -197,8 +197,12 @@ def test_readme_states_where_the_contract_check_records() -> None:
         assert needle in text, needle
 
 
-def test_readme_pre_release_path_scans_the_users_repo() -> None:
-    assert "uv run --project" in _prose(README)
+def test_docs_have_no_pre_release_notes() -> None:
+    # v0.1.0 is on PyPI and the Marketplace: no "until the release" workarounds.
+    for doc in (README, GUIDE):
+        text = _prose(doc)
+        for stale in ("resolves once", "until then pin", "Before the 0.1.0 release"):
+            assert stale not in text, (doc.name, stale)
 
 
 def test_readme_names_the_models_the_action_installs() -> None:
