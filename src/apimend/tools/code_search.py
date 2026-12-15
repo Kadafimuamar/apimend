@@ -18,6 +18,7 @@ from ast_grep_py import SgNode, SgRoot
 from pydantic import BaseModel, ConfigDict
 
 from apimend.log import get_logger
+from apimend.tools.body_keys import CallStyle, body_keys
 from apimend.tools.url_values import url_values
 
 _log = get_logger("apimend.tools.code_search")
@@ -56,6 +57,9 @@ class HttpCall(BaseModel):
     # The string or f-string the URL argument stands for when that isn't the argument
     # itself: a variable bound once, or module string constants inlined (`url_values`).
     url_value: str | None = None
+    # The top-level request-body fields the call certainly sends, sorted; None when the
+    # source doesn't show them for sure (`body_keys`). `()` is a call with no body.
+    body_keys: tuple[str, ...] | None = None
 
 
 class SdkCall(BaseModel):
@@ -67,6 +71,8 @@ class SdkCall(BaseModel):
     line: int  # 1-based
     column: int  # 1-based, start of the call expression
     symbol: str  # the matched symbol, e.g. "acmepay.Charge.create"
+    # Its keyword argument names, sorted; None with `*` or `**` (`body_keys`).
+    body_keys: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -177,7 +183,16 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
         calls.append(
             SdkCall(file=file, line=start.line + 1, column=start.column + 1, symbol=symbol)
         )
-    return calls
+    if not calls:
+        return calls
+    found = body_keys(source, [(c.line, c.column, "sdk") for c in calls])
+    return [
+        c.model_copy(update={"body_keys": _sorted(k)}) for c, k in zip(calls, found, strict=True)
+    ]
+
+
+def _sorted(keys: frozenset[str] | None) -> tuple[str, ...] | None:
+    return None if keys is None else tuple(sorted(keys))
 
 
 def import_aliases(source: str) -> dict[str, str]:
@@ -232,6 +247,7 @@ def find_http_calls_in_source(source: str, file: str) -> list[HttpCall]:
     bindings = _bindings(root, receivers, constructors)
 
     calls: list[HttpCall] = []
+    styles: list[CallStyle] = []
     for call in root.find_all(kind="call"):
         function = call.field("function")
         if function is None or function.kind() != "attribute":
@@ -247,6 +263,7 @@ def find_http_calls_in_source(source: str, file: str) -> list[HttpCall]:
             continue
         method, url = _method_and_url(call, method_name)
         start = call.range().start
+        styles.append("generic" if method_name in GENERIC_METHODS else "verb")
         calls.append(
             HttpCall(
                 file=file,
@@ -260,9 +277,10 @@ def find_http_calls_in_source(source: str, file: str) -> list[HttpCall]:
     if not calls:
         return calls
     values = url_values(source, [(c.line, c.url_source) for c in calls])
+    found = body_keys(source, [(c.line, c.column, s) for c, s in zip(calls, styles, strict=True)])
     return [
-        c if value is None else c.model_copy(update={"url_value": value})
-        for c, value in zip(calls, values, strict=True)
+        c.model_copy(update={"url_value": value, "body_keys": _sorted(keys)})
+        for c, value, keys in zip(calls, values, found, strict=True)
     ]
 
 

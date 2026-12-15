@@ -96,7 +96,7 @@ def _module_constants(module: ast.Module) -> dict[str, str]:
 _Function = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
 
 
-def _chains(module: ast.Module, lines: Sequence[int]) -> dict[int, list[_Function]]:
+def function_chains(module: ast.Module, lines: Sequence[int]) -> dict[int, list[_Function]]:
     """For each line in `lines`, the functions (and lambdas) whose body holds it, outermost
     first. One walk of the module; each function finds its lines by bisection."""
     wanted = sorted(set(lines))
@@ -115,7 +115,7 @@ def _chains(module: ast.Module, lines: Sequence[int]) -> dict[int, list[_Functio
     return chains
 
 
-class _FunctionNames:
+class FunctionNames:
     """One function's bindings, computed once however many calls it holds."""
 
     def __init__(self, function: _Function) -> None:
@@ -132,10 +132,10 @@ class _FunctionNames:
                 self.assigned[target.id] = value
 
 
-class _Scope:
+class Scope:
     """Name lookups as seen from one call site."""
 
-    def __init__(self, constants: Mapping[str, str], functions: list[_FunctionNames]) -> None:
+    def __init__(self, constants: Mapping[str, str], functions: list[FunctionNames]) -> None:
         self._constants = constants
         self._functions = functions
 
@@ -155,7 +155,7 @@ class _Scope:
         return self._functions[-1].assigned.get(name)
 
 
-def _inline(expr: ast.expr, scope: _Scope) -> tuple[ast.expr, bool] | None:
+def _inline(expr: ast.expr, scope: Scope) -> tuple[ast.expr, bool] | None:
     """`expr` as a string or f-string with module constants inlined, and whether anything
     changed; None if it is neither."""
     if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
@@ -196,20 +196,20 @@ def url_values(source: str, calls: Sequence[tuple[int, str | None]]) -> list[str
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return [None for _ in calls]
     constants = _module_constants(module)
-    chains = _chains(module, [line for line, _ in calls])
-    names: dict[int, _FunctionNames] = {}
+    chains = function_chains(module, [line for line, _ in calls])
+    names: dict[int, FunctionNames] = {}
 
-    def scope(line: int) -> _Scope:
+    def scope(line: int) -> Scope:
         functions = chains.get(line, [])
         for f in functions:
             if id(f) not in names:
-                names[id(f)] = _FunctionNames(f)
-        return _Scope(constants, [names[id(f)] for f in functions])
+                names[id(f)] = FunctionNames(f)
+        return Scope(constants, [names[id(f)] for f in functions])
 
     return [_value(scope, line, url_source) for line, url_source in calls]
 
 
-def _value(scope_at: Callable[[int], _Scope], line: int, url_source: str | None) -> str | None:
+def _value(scope_at: Callable[[int], Scope], line: int, url_source: str | None) -> str | None:
     if url_source is None or len(url_source) > MAX_VALUE_CHARS:
         return None
     try:

@@ -2,7 +2,8 @@
 
 `StaticAnalyst` is the deterministic version: ast-grep call search plus URL resolution
 against the `from_version` spec, and calls to the change's `sdk_symbols`. Every site it
-reports is certain (`confidence=1.0`).
+reports is certain (`confidence=1.0`). A change to one request-body field skips the calls
+that certainly don't send it (`SENT_FIELD_KINDS`, `tools/body_keys.py`).
 
 `LLMAnalyst` adds the sites static rules miss (wrappers, URLs built across functions,
 base URLs from settings). Static sites stay as they are; every site the model claims is
@@ -12,7 +13,7 @@ checked against the source before it is kept (`merge_sites`).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -59,6 +60,35 @@ from apimend.tools.webhook_resolver import WebhookHandler, find_webhook_handlers
 
 _log = get_logger("apimend.agents.analyst")
 
+# Kinds where a change to one request-body field reaches only the calls that send it: the
+# field is gone, retyped or narrowed. Others (a new required field) reach the calls that
+# don't send it, so they keep every call of the operation.
+SENT_FIELD_KINDS = frozenset(
+    {
+        "request-property-removed",
+        "request-property-removed-before-sunset",
+        "request-property-removed-with-deprecation",
+        "request-property-type-changed",
+        "request-property-list-of-types-narrowed",
+        "request-property-became-enum",
+        "request-property-enum-value-removed",
+        "request-property-x-extensible-enum-value-removed",
+        "request-property-any-of-removed",
+        "request-property-one-of-removed",
+    }
+)
+
+
+def may_send_field(event: ChangeEvent, keys: Sequence[str] | None) -> bool:
+    """False only when the change is to a body field a call certainly doesn't send:
+    `keys` (`HttpCall.body_keys`, `SdkCall.body_keys`) known and without the field."""
+    if keys is None or event.kind not in SENT_FIELD_KINDS:
+        return True
+    if event.location != "request.body" or not event.pointer.startswith("/"):
+        return True
+    field = event.pointer[1:].split("/", 1)[0].replace("~1", "/").replace("~0", "~")
+    return field in keys
+
 
 class StaticAnalyst:
     def __init__(self, spec: SpecIndex) -> None:
@@ -88,7 +118,7 @@ class StaticAnalyst:
                 found_by="static",
             )
             for r in resolved
-            if star or r.operation == event.operation
+            if star or (r.operation == event.operation and may_send_field(event, r.call.body_keys))
         ]
         sites.extend(
             CallSite(
@@ -101,6 +131,7 @@ class StaticAnalyst:
                 found_by="static",
             )
             for c in await self._sdk_calls(state.source_dir, event.sdk_symbols)
+            if star or may_send_field(event, c.body_keys)
         )
         sites.sort(key=lambda s: (s.file, s.line, s.column))
         return ImpactReport(change_id=event.change_id, call_sites=sites)
@@ -147,6 +178,10 @@ class StaticAnalyst:
 
     async def _resolved_calls(self, repo: Path) -> list[ResolvedCall]:
         return (await self._scan(repo))[1]
+
+    async def http_calls(self, repo: Path) -> list[HttpCall]:
+        """Every HTTP call found, resolved or not."""
+        return (await self._scan(repo))[0]
 
     async def unresolved_calls(self, repo: Path) -> list[HttpCall]:
         """HTTP calls whose URL static resolution could not map to an operation."""
@@ -207,13 +242,15 @@ def merge_sites(
     found: Sequence[FoundSite],
     files: RepoFiles,
     min_confidence: float,
+    excluded: Collection[tuple[str, int]] = (),
 ) -> list[CallSite]:
     """Static sites unchanged, plus the model's sites that survive verification: a
     confident claim, on a file apimend scans, at a line where a call starts or that a
-    call spans (normalized to the call's start), not already a static site. One site
-    per line, the most confident."""
+    call spans (normalized to the call's start), not already a static site and not a
+    call `excluded` (`(file, line)` of calls certainly unaffected). One site per line,
+    the most confident."""
     known = set(files.files())
-    taken = {(s.file, s.line) for s in static}
+    taken = {(s.file, s.line) for s in static} | set(excluded)
     best: dict[tuple[str, int], CallSite] = {}
     for claim in found:
         if claim.confidence < min_confidence or claim.file not in known:
@@ -338,8 +375,19 @@ class LLMAnalyst:
             return static  # an SDK symbol is found exactly: there are no leads for a model
         root = state.source_dir
         files = self._files.setdefault(root, RepoFiles(root))
-        unresolved = await self._static.unresolved_calls(root)
+        unresolved = [
+            c
+            for c in await self._static.unresolved_calls(root)
+            if may_send_field(event, c.body_keys)
+        ]
+        # Calls that certainly don't send the changed field: not leads, never sites.
+        cleared = {
+            (c.file, c.line)
+            for c in await self._static.http_calls(root)
+            if not may_send_field(event, c.body_keys)
+        }
         mentions, http_modules = await asyncio.to_thread(self._leads, files, event)
+        mentions = [m for m in mentions if (m.file, m.line) not in cleared]
         prompt = build_prompt(
             event, self._spec.servers, static.call_sites, unresolved, mentions, http_modules
         )
@@ -353,7 +401,13 @@ class LLMAnalyst:
                 update={"notes": [*static.notes, f"LLM analysis stopped: {exc}"]}
             )
         sites = await asyncio.to_thread(
-            merge_sites, event, static.call_sites, findings.sites, files, self._min_confidence
+            merge_sites,
+            event,
+            static.call_sites,
+            findings.sites,
+            files,
+            self._min_confidence,
+            cleared,
         )
         _log.info(
             "analyst.llm_sites",

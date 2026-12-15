@@ -63,7 +63,7 @@ def test_static_analyst_scans_the_workspace_when_set(tmp_path: Path) -> None:
     repo.mkdir()
     workspace.mkdir()
     (workspace / "app.py").write_text(
-        'import requests\nrequests.post("https://api.acmepay.example/v1/charges")\n',
+        'import requests\nrequests.post("https://api.acmepay.example/v1/charges", json=SOURCE)\n',
         encoding="utf-8",
     )
     state = RunState(repo=repo, workspace=workspace)
@@ -77,7 +77,7 @@ def test_static_analyst_scans_the_workspace_when_set(tmp_path: Path) -> None:
 def test_static_analyst_reports_only_the_target_operation(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text(
         "import requests\n"
-        'requests.post("https://api.acmepay.example/v1/charges")\n'
+        'requests.post("https://api.acmepay.example/v1/charges", json=SOURCE)\n'
         'requests.get("https://api.acmepay.example/v1/charges")\n'
         'requests.post(f"{BASE}/v1/charges")\n',
         encoding="utf-8",
@@ -304,3 +304,45 @@ def test_an_sdk_change_never_resolves_http_calls(monkeypatch: pytest.MonkeyPatch
     report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(sdk, state))
 
     assert [s.client for s in report.call_sites] == ["acmepay.Charge.create"] * 2
+
+
+# The AcmePay change removes `source` from the charge request body (request-property-removed).
+CHARGES = '"https://api.acmepay.example/v1/charges"'
+
+
+def _sites(tmp_path: Path, code: str, **update: object) -> list[int]:
+    (tmp_path / "app.py").write_text(
+        f"import acmepay\nimport requests\ndef pay(extra):\n{code}", encoding="utf-8"
+    )
+    state = RunState(repo=tmp_path)
+    [event, _webhook] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+    event = event.model_copy(update=update)
+    report = asyncio.run(StaticAnalyst(load_spec(OLD_SPEC)).analyze(event, state))
+    return [s.line for s in report.call_sites]
+
+
+def test_a_removed_field_reaches_only_calls_that_may_send_it(tmp_path: Path) -> None:
+    code = (
+        f'    requests.post({CHARGES}, json={{"amount": 1, "source": "tok"}})\n'  # 4: sends it
+        f'    requests.post({CHARGES}, json={{"amount": 1}})\n'  # 5: certainly not
+        f"    requests.post({CHARGES}, json=extra)\n"  # 6: unknown
+        f"    requests.post({CHARGES})\n"  # 7: no body
+        f'    requests.post({CHARGES}, data={{"source[type]": "card"}})\n'  # 8: form key
+    )
+    assert _sites(tmp_path, code) == [4, 6, 8]
+
+
+def test_a_removed_field_reaches_only_sdk_calls_that_may_send_it(tmp_path: Path) -> None:
+    code = (
+        '    acmepay.Charge.create(amount=1, source="tok")\n'  # 4
+        "    acmepay.Charge.create(amount=1)\n"  # 5: certainly not
+        "    acmepay.Charge.create(**extra)\n"  # 6: unknown
+    )
+    assert _sites(tmp_path, code) == [4, 6]
+
+
+def test_other_kinds_reach_every_call_of_the_operation(tmp_path: Path) -> None:
+    # A new required field breaks exactly the calls that don't send it.
+    code = f'    requests.post({CHARGES}, json={{"amount": 1}})\n'
+    assert _sites(tmp_path, code, kind="new-required-request-property") == [4]
+    assert _sites(tmp_path, code, location="request.query") == [4]
