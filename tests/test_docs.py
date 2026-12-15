@@ -19,7 +19,8 @@ CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 ISSUE_FORMS = ROOT / ".github/ISSUE_TEMPLATE"
 SECURITY = ROOT / "SECURITY.md"
 README = ROOT / "README.md"
-DOCS: tuple[Path, ...] = (GUIDE, CONTRIBUTING, SECURITY, README)
+MODELS = ROOT / "docs/models.md"
+DOCS: tuple[Path, ...] = (GUIDE, CONTRIBUTING, SECURITY, README, MODELS)
 
 _LINK = re.compile(r"\]\(([^)\s]+)\)")
 
@@ -267,3 +268,25 @@ def test_readme_draft_pr_steps_say_how_to_get_the_workflow_and_other_endpoints()
     text = _prose(README)
     assert "raw.githubusercontent.com/manohosnyy/apimend/v0.1.0/examples/workflows/" in text
     assert "OPENAI_BASE_URL" in text
+
+
+def test_tested_models_are_backed_by_eval_results() -> None:
+    # Every model the page lists as tested appears in evals/RESULTS.md, and every role
+    # setting it names is a real config role.
+    from apimend.config import ApimendConfig
+
+    text = MODELS.read_text(encoding="utf-8")
+    results = (ROOT / "evals/RESULTS.md").read_text(encoding="utf-8")
+    models = set(re.findall(r"`((?:groq|openai-chat):[^`\s]+)`", text))
+    assert models
+    for model in models:
+        assert model.split(":", 1)[1] in results, model
+    roles = ApimendConfig.model_fields["models"].annotation
+    assert roles is not None
+    for role in re.findall(r"^  (\w+): ", text, re.M):
+        assert role in str(roles), role
+
+
+def test_readme_and_guide_link_the_tested_models() -> None:
+    for doc in (README, GUIDE):
+        assert "models.md)" in doc.read_text(encoding="utf-8"), doc.name
