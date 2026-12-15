@@ -57,7 +57,11 @@ async def run_demo(dest: Path) -> DemoResult:
     shop = _prepare(dest)
     await sandbox.run_git(["init", "--quiet", "--initial-branch=main"], cwd=shop)
     await sandbox.run_git(["add", "--all"], cwd=shop)
-    await sandbox.run_git(["commit", "--quiet", "-m", "acme-shop on AcmePay 2026-05-01"], cwd=shop)
+    await sandbox.run_git(
+        ["commit", "--quiet", "-m", "acme-shop on AcmePay 2026-05-01"],
+        cwd=shop,
+        env=sandbox.BOT_IDENTITY,  # the machine may have no git identity (CI, a fresh install)
+    )
     manifest = load_manifest(resolve_manifest(DEMO_MANIFEST))
     from_document = load_spec_document(DEMO_DIR / "openapi-2026-05-01.json")
     to_document = load_spec_document(DEMO_DIR / "openapi-2026-11-01.json")

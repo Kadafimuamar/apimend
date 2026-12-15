@@ -42,6 +42,23 @@ def test_demo_fixes_and_verifies_the_shop_without_a_model(tmp_path: Path) -> Non
     assert len(lines) <= 24  # one screen
 
 
+def test_demo_commits_as_apimend_without_a_git_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A fresh machine or CI runner has no user.name/user.email; the demo must not need one.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+
+    result = runner.invoke(app, ["demo", "--dir", str(tmp_path / "demo")])
+
+    assert result.exit_code == 0, result.output
+    shop = tmp_path / "demo" / "acme-shop"
+    author = asyncio.run(sandbox.run_git(["log", "-1", "--format=%an <%ae>", "main"], cwd=shop))
+    assert author.strip() == "apimend <apimend@localhost>"
+
+
 def test_demo_refuses_a_non_empty_dir(tmp_path: Path) -> None:
     (tmp_path / "keep.txt").write_text("mine", encoding="utf-8")
 
