@@ -517,3 +517,35 @@ def test_unparseable_module_keeps_the_inline_behaviour() -> None:
     source = "import requests\nrequests.get(url)\ndef broken(:\n"
     [call] = find_http_calls_in_source(source, "m.py")
     assert call.url_value is None
+
+
+def test_oversized_constant_is_not_inlined() -> None:
+    from apimend.tools.http_resolver import MAX_URL_SOURCE_CHARS
+
+    source = (
+        "import requests\n"
+        f'BIG = "https://api.acmepay.example/{"a" * MAX_URL_SOURCE_CHARS}"\n'
+        "def f():\n"
+        '    return requests.get(f"{BIG}/v1/charges")\n'
+    )
+    [call] = find_http_calls_in_source(source, "m.py")
+    assert call.url_value is None
+
+
+def test_many_calls_in_a_large_file_resolve_in_linear_time() -> None:
+    import time
+
+    body = "".join(
+        f'def f{i}(cid):\n    url = f"{{API}}/v1/charges/{{cid}}"\n    return requests.get(url)\n'
+        for i in range(6000)
+    )
+    source = 'import requests\nAPI = "https://api.acmepay.example"\n' + body
+    assert len(source.encode()) < MAX_SOURCE_BYTES
+
+    start = time.perf_counter()
+    calls = find_http_calls_in_source(source, "m.py")
+    elapsed = time.perf_counter() - start
+
+    assert len(calls) == 6000
+    assert all(c.url_value == "f'https://api.acmepay.example/v1/charges/{cid}'" for c in calls)
+    assert elapsed < 10, elapsed

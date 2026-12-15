@@ -18,12 +18,17 @@ when a method looks a name up.
 from __future__ import annotations
 
 import ast
+from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _UNBOUNDED = 1_000_000  # a `global` / `nonlocal` declaration: any number of bindings
+# Longest URL text resolved or inlined: a URL argument, a constant or the result. Longer
+# text is not a URL the resolver takes (`http_resolver.MAX_URL_SOURCE_CHARS`) and would
+# only cost time.
+MAX_VALUE_CHARS = 4096
 
 
 def _children_in_scope(node: ast.AST) -> Iterator[ast.AST]:
@@ -80,6 +85,7 @@ def _module_constants(module: ast.Module) -> dict[str, str]:
             isinstance(target, ast.Name)
             and isinstance(value, ast.Constant)
             and isinstance(value.value, str)
+            and len(value.value) <= MAX_VALUE_CHARS
             and counts[target.id] == 1
             and target.id not in declared_global
         ):
@@ -90,54 +96,63 @@ def _module_constants(module: ast.Module) -> dict[str, str]:
 _Function = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
 
 
-def _functions_around(module: ast.Module, line: int) -> list[_Function]:
-    """The functions (and lambdas) whose body holds `line`, outermost first."""
-    found: list[_Function] = []
-    for node in ast.walk(module):
-        if not isinstance(node, (*_FUNCTIONS, ast.Lambda)) or node.end_lineno is None:
-            continue
+def _chains(module: ast.Module, lines: Sequence[int]) -> dict[int, list[_Function]]:
+    """For each line in `lines`, the functions (and lambdas) whose body holds it, outermost
+    first. One walk of the module; each function finds its lines by bisection."""
+    wanted = sorted(set(lines))
+    chains: dict[int, list[_Function]] = {line: [] for line in wanted}
+    functions = [
+        node
+        for node in ast.walk(module)
+        if isinstance(node, (*_FUNCTIONS, ast.Lambda)) and node.end_lineno is not None
+    ]
+    # Outer functions start earlier (or at the same place, further left) than inner ones.
+    for node in sorted(functions, key=lambda f: (f.lineno, f.col_offset)):
         start = node.lineno if isinstance(node, ast.Lambda) else node.body[0].lineno
-        if start <= line <= node.end_lineno:
-            found.append(node)
-    return sorted(found, key=lambda f: (f.lineno, f.col_offset))
+        end = node.end_lineno or start
+        for line in wanted[bisect_left(wanted, start) : bisect_right(wanted, end)]:
+            chains[line].append(node)
+    return chains
+
+
+class _FunctionNames:
+    """One function's bindings, computed once however many calls it holds."""
+
+    def __init__(self, function: _Function) -> None:
+        self.counts = _bindings(function)
+        self.assigned: dict[str, ast.expr | None] = {}
+        for node in _children_in_scope(function):
+            target: ast.expr | None = None
+            value: ast.expr | None = None
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                target, value = node.targets[0], node.value
+            elif isinstance(node, ast.AnnAssign):
+                target, value = node.target, node.value
+            if isinstance(target, ast.Name) and target.id not in self.assigned:
+                self.assigned[target.id] = value
 
 
 class _Scope:
     """Name lookups as seen from one call site."""
 
-    def __init__(self, module: ast.Module, constants: Mapping[str, str], line: int) -> None:
+    def __init__(self, constants: Mapping[str, str], functions: list[_FunctionNames]) -> None:
         self._constants = constants
-        self._functions = _functions_around(module, line)
-        self._counts = [_bindings(f) for f in self._functions]
+        self._functions = functions
 
     def constant(self, name: str) -> str | None:
         """The module constant `name` reaches, if no enclosing function binds it."""
-        if any(counts[name] for counts in self._counts):
+        if any(f.counts[name] for f in self._functions):
             return None
         return self._constants.get(name)
 
     def local_value(self, name: str) -> ast.expr | None:
         """The one expression the innermost function binds `name` to, if that is the
         function's only binding of it and no outer function binds it too."""
-        if not self._functions or self._counts[-1][name] != 1:
+        if not self._functions or self._functions[-1].counts[name] != 1:
             return None
-        if any(counts[name] for counts in self._counts[:-1]):
+        if any(f.counts[name] for f in self._functions[:-1]):
             return None
-        for node in _children_in_scope(self._functions[-1]):
-            if (
-                isinstance(node, ast.Assign)
-                and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)
-                and node.targets[0].id == name
-            ):
-                return node.value
-            if (
-                isinstance(node, ast.AnnAssign)
-                and isinstance(node.target, ast.Name)
-                and node.target.id == name
-            ):
-                return node.value
-        return None
+        return self._functions[-1].assigned.get(name)
 
 
 def _inline(expr: ast.expr, scope: _Scope) -> tuple[ast.expr, bool] | None:
@@ -151,6 +166,7 @@ def _inline(expr: ast.expr, scope: _Scope) -> tuple[ast.expr, bool] | None:
     if not isinstance(expr, ast.JoinedStr):
         return None
     changed = False
+    size = 0
     values: list[ast.expr] = []
     for part in expr.values:
         if (
@@ -160,6 +176,9 @@ def _inline(expr: ast.expr, scope: _Scope) -> tuple[ast.expr, bool] | None:
             and isinstance(part.value, ast.Name)
             and (text := scope.constant(part.value.id)) is not None
         ):
+            size += len(text)
+            if size > MAX_VALUE_CHARS:
+                return None
             values.append(ast.Constant(value=text))
             changed = True
         else:
@@ -177,22 +196,27 @@ def url_values(source: str, calls: Sequence[tuple[int, str | None]]) -> list[str
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return [None for _ in calls]
     constants = _module_constants(module)
-    results: list[str | None] = []
-    for line, url_source in calls:
-        results.append(_value(module, constants, line, url_source))
-    return results
+    chains = _chains(module, [line for line, _ in calls])
+    names: dict[int, _FunctionNames] = {}
+
+    def scope(line: int) -> _Scope:
+        functions = chains.get(line, [])
+        for f in functions:
+            if id(f) not in names:
+                names[id(f)] = _FunctionNames(f)
+        return _Scope(constants, [names[id(f)] for f in functions])
+
+    return [_value(scope, line, url_source) for line, url_source in calls]
 
 
-def _value(
-    module: ast.Module, constants: Mapping[str, str], line: int, url_source: str | None
-) -> str | None:
-    if url_source is None:
+def _value(scope_at: Callable[[int], _Scope], line: int, url_source: str | None) -> str | None:
+    if url_source is None or len(url_source) > MAX_VALUE_CHARS:
         return None
     try:
         expr = ast.parse(url_source.strip(), mode="eval").body
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
-    scope = _Scope(module, constants, line)
+    scope = scope_at(line)
     resolved = False
     if isinstance(expr, ast.Name):
         local = scope.local_value(expr.id)
@@ -205,6 +229,7 @@ def _value(
     if not (resolved or changed):
         return None
     try:
-        return ast.unparse(expr)
+        text = ast.unparse(expr)
     except (ValueError, RecursionError):
         return None
+    return text if len(text) <= MAX_VALUE_CHARS else None
