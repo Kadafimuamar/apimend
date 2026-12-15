@@ -307,14 +307,21 @@ Optional, at the repository root (or at `config`):
 
 ```yaml
 version: 1
+providers: [stripe]     # only act on these providers' manifests (default: all)
 autonomy: draft_pr      # report | issue | draft_pr | pr  (apimend never merges)
 adoption: digest        # off | digest | pr
+schedule: daily         # hourly | daily | weekly | manual; accepted but not used yet:
+                        # the workflow's `cron` decides when apimend runs
 models:
   default: openai:<model>   # or per role: analyst, planner, fixer, critic, liaison, watcher
 budget:
   max_llm_cost_per_run: 2.0
   max_repair_rounds: 3
-conventions:
+conventions:            # shown to the Planner and Fixer
+  http_client: httpx    # the client your code uses
+  test_style: pytest    # how your tests are written
+  notes:                # anything else they should follow
+    - Keep request helpers in api/client.py.
   learn: true           # learn team rules from closed PRs' reasons
 ```
 

@@ -42,7 +42,8 @@ github/2026-03-10/request-property-removed-repos-owner-repo-issues-issue  PATCH 
 Each change is listed by its id, with the operation it affects and its `fixability`: `auto`
 changes are fixed by a deterministic rewrite, `assisted` ones need a model, `report_only` ones
 need a human. Under each change are the call sites it affects, as `file:line:column` and call
-style. `scan` makes no edits.
+style. `scan` makes no edits. Without a model it also prints
+`note: LLM analysis off: no model chosen`: the deterministic analysis above needs none.
 
 Before the 0.1.0 release is on PyPI, use a clone of this repository instead: from your
 repository, run
@@ -94,7 +95,8 @@ A fix becomes a PR only if it passes these checks, all run on your repository:
   comes from.
 - **Lint and types**, when the repository configures them.
 - **Critic.** For model-written fixes, a separate model reviews the diff (never the Fixer's
-  reasoning). A failed check goes back to the Fixer in a repair loop, a few rounds at most.
+  reasoning). A failed check goes back to the Fixer for another try, a few rounds at most; a
+  secret-guard failure or an error ends the loop at once.
 
 What happens next is the most conservative of four things: the change's `fixability`, the
 manifest's trust tier, the verification result and your `autonomy` setting. The result is a
@@ -122,7 +124,7 @@ What each job can reach, the accepted risks and how to report a vulnerability:
 | Notices an API change | SDK version bumps | when asked | from a manifest for each API release |
 | Changes your call sites | no | yes | yes |
 | Checks the fix against the new API contract | no | not built in | yes, every request your tests make |
-| Output | version bump PR | a diff | a verified draft PR, an issue or a report |
+| Output | version bump PR | a diff or a PR | a verified draft PR, an issue or a report |
 
 ## Scope
 

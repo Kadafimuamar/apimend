@@ -58,6 +58,8 @@ class RespondContext:
 
 
 def _prefix(value: str) -> str:
+    """A working directory as the path prefix inside the repository that git commands
+    take: POSIX form, with `.` and the empty string (the repository root) as ""."""
     norm = PurePosixPath(value).as_posix()
     return "" if norm in (".", "") else norm
 
@@ -113,7 +115,17 @@ async def publish_respond(
             )
             reply_id = await gh.post_reply(plan.pr, body, meta)
     _log.info("respond.replied", pushed=result.pushed is not None, moved=result.moved)
-    return RespondResult(action="replied", reason="revision", reply_id=reply_id, revision=result)
+    return RespondResult(
+        action="replied", reason=_published(result), reply_id=reply_id, revision=result
+    )
+
+
+def _published(result: RevisionResult) -> str:
+    """What publish did besides replying: pushed a revision, found the branch moved, or
+    only replied (the plan's notes, or a push that failed)."""
+    if result.pushed is not None:
+        return "revision"
+    return "branch moved" if result.moved else "reply"
 
 
 def _check_text(reply: PlannedReply) -> None:
@@ -235,10 +247,13 @@ async def _verified_commit(
         violations = await secret_guard.find_commit_violations(
             scratch, base=plan.head_sha, head=sha, prefix=prefix, files=revision.files
         )
+    except SandboxError as exc:
+        raise PlanRefused(f"plan refused (diff): {exc}") from exc
+    try:
         merge_base = await sandbox.merge_base(scratch, plan.head_sha, base_tip)
         scope = set(await sandbox.files_between(scratch, merge_base, plan.head_sha, prefix))
     except SandboxError as exc:
-        raise PlanRefused(f"plan refused (diff): {exc}") from exc
+        raise PlanRefused(f"plan refused (scope): {exc}") from exc
     violations += secret_guard.find_violations(revision.diff)
     if violations:
         first = violations[0]

@@ -271,7 +271,7 @@ def test_respond_two_jobs_end_to_end(
     prepared = runner.invoke(cli.app, argv, env=env)
 
     assert prepared.exit_code == 0, prepared.stderr + prepared.stdout
-    assert prepared.stdout.startswith("replied: revision")
+    assert prepared.stdout.startswith("planned: revision")
     assert len(world.fake.writes) == writes  # no GitHub write in the read-only job
     assert world.remote_head() == world.head
     plan_file = respond_temp / "apimend-plan.json"

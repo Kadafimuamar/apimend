@@ -65,7 +65,7 @@ inputs:
       refuses a non-empty value. Use this, not the step's `env:`:
       apimend loads these into its own process only, so the repo's tests (which run
       during verification) can't read them. Names the tests get (PATH, HOME, ...),
-      GITHUB_TOKEN and APIMEND_* are refused.
+      GITHUB_TOKEN and APIMEND_* are refused; docs/guide.md lists every refused name.
     required: false
     default: ""
 runs:

@@ -215,3 +215,43 @@ def test_no_stale_pointers_to_the_old_readme() -> None:
 
 def test_security_limits_are_categories() -> None:
     assert "letters-only" not in _prose(SECURITY)
+
+
+def test_guide_config_block_names_every_key() -> None:
+    from apimend.config import ApimendConfig, Budget, Conventions
+
+    text = GUIDE.read_text(encoding="utf-8")
+    section = text[text.index("## Configuration (`.apimend.yml`)") :]
+    for model in (ApimendConfig, Budget, Conventions):
+        for key in model.model_fields:
+            assert f"{key}:" in section, key
+
+
+def test_contributing_lists_every_transform_module() -> None:
+    text = CONTRIBUTING.read_text(encoding="utf-8")
+    for module in sorted((ROOT / "src/apimend/tools").glob("*transforms.py")):
+        assert f"`{module.name}`" in text, module.name
+
+
+def test_readme_wording_matches_behaviour() -> None:
+    text = _prose(README)
+    assert "LLM analysis off" in text  # what `scan` prints without a model
+    assert "a diff or a PR" in text
+    assert "secret-guard failure" in text  # ends the repair loop at once
+
+
+def test_action_model_env_points_to_the_guide() -> None:
+    action = _yaml(ROOT / "action.yml")
+    assert "docs/guide.md" in action["inputs"]["model-env"]["description"]
+
+
+def test_guide_config_example_loads(tmp_path: Path) -> None:
+    from apimend.config import load_config
+
+    text = GUIDE.read_text(encoding="utf-8")
+    section = text[text.index("## Configuration (`.apimend.yml`)") :]
+    found = re.search(r"```yaml\n(.*?)```", section, re.S)
+    assert found is not None
+    path = tmp_path / ".apimend.yml"
+    path.write_text(found.group(1), encoding="utf-8")
+    load_config(path)

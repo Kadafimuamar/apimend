@@ -26,7 +26,7 @@ from respond_world import (
     target_for,
 )
 
-from apimend.errors import GitHubError, PlanRefused
+from apimend.errors import GitHubError, PlanRefused, SandboxError
 from apimend.models.review import ReplyMeta
 from apimend.models.verification import CheckResult, VerificationReport
 from apimend.models.write_plan import MAX_ANSWERED, PlannedReply, PlannedRevision, RespondPlan
@@ -140,7 +140,7 @@ def test_publish_respond_pushes_and_replies(world: World) -> None:
     [reply] = world.replies
     assert f"Pushed {head[:7]}" in reply["body"]
     assert parse_reply_meta(reply["body"]) == ReplyMeta(run_id=RUN_ID, answered=plan.answered)
-    assert result.action == "replied"
+    assert (result.action, result.reason) == ("replied", "revision")
     assert result.revision is not None
     assert result.revision.pushed == head
 
@@ -155,7 +155,7 @@ def test_publish_respond_reply_only(world: World) -> None:
     [posted] = world.replies
     assert "x note" in posted["body"]
     assert _refs(world) == before
-    assert result.action == "replied"
+    assert (result.action, result.reason) == ("replied", "reply")
 
 
 def test_publish_respond_moved(world: World) -> None:
@@ -172,6 +172,7 @@ def test_publish_respond_moved(world: World) -> None:
     assert world.remote_head() == moved
     [reply] = world.replies
     assert "The branch moved" in reply["body"]
+    assert (result.action, result.reason) == ("replied", "branch moved")
     assert result.revision is not None
     assert result.revision.moved
 
@@ -409,5 +410,23 @@ def test_publish_respond_push_error_is_a_reply(
     assert world.remote_head() == world.head
     [reply] = world.replies
     assert "could not finish this revision (GitHubError" in reply["body"]
+    assert (result.action, result.reason) == ("replied", "reply")
     assert result.revision is not None
     assert result.revision.pushed is None
+
+
+def test_publish_respond_scope_failure_is_its_own_refusal(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failing to find the PR's own files is a scope refusal, not a diff one."""
+
+    async def broken(*args: Any, **kwargs: Any) -> str:
+        raise SandboxError("git merge-base failed")
+
+    monkeypatch.setattr(sandbox, "merge_base", broken)
+    plan, event = _plan(world)
+
+    with pytest.raises(PlanRefused, match=r"^plan refused \(scope\): git merge-base failed"):
+        _publish(world, plan, _ctx(world, event))
+    assert world.remote_head() == world.head
+    assert world.replies == []

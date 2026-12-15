@@ -228,7 +228,7 @@ def test_respond_cli_plan_out_writes_the_plan(
 
     async def fake(*args: Any, **kwargs: Any) -> PreparedRespond:
         seen.update(kwargs)
-        return PreparedRespond(plan=plan, result=RespondResult(action="replied", reason="revision"))
+        return PreparedRespond(plan=plan, result=RespondResult(action="planned", reason="revision"))
 
     monkeypatch.setattr(cli, "prepare_respond", fake)
     _stub(monkeypatch, AssertionError("respond_github must not run"))
@@ -238,7 +238,7 @@ def test_respond_cli_plan_out_writes_the_plan(
     result = _invoke(repo, env, "--event", str(_event(tmp_path)), "--plan-out", str(out))
 
     assert result.exit_code == 0, result.output
-    assert "replied: revision" in result.stdout
+    assert "planned: revision" in result.stdout
     assert out.stat().st_mode & 0o777 == 0o600
     assert parse_plan(out.read_text()) == plan
     assert (seen["working_directory"], seen["workflow_run_id"], seen["workflow_run_attempt"]) == (

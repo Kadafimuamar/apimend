@@ -55,6 +55,9 @@ META_PREFIX = "<!-- apimend:meta "
 DIGEST_PREFIX = "<!-- apimend:digest "
 DIGEST_TITLE = "API opportunities (apimend)"
 REPLY_PREFIX = "<!-- apimend:reply"
+# The GitHub Actions app's login: what the respond workflow replies as with the default
+# token. Only GitHub Actions can post as it, so only the repo's own workflows can.
+ACTIONS_BOT = "github-actions[bot]"
 REPLY_MARKER = f"{REPLY_PREFIX} -->"
 # A reply answers at most this many comment ids, so its marker always parses back whole.
 MAX_REPLY_ANSWERED = 100
@@ -503,14 +506,17 @@ class GitHubClient:
     async def unanswered_comments(self, number: int, *, replier: str) -> list[ReviewComment]:
         """The trusted human comments on PR `number` that no apimend reply answers, oldest
         first. A reply is a comment with the reply marker whose author is `replier` (the
-        PR's author); its `answered` ids join the answered set. A marker in anyone else's
-        comment answers nothing, and that comment is excluded itself."""
+        PR's author) or `ACTIONS_BOT` (the respond workflow's default identity, which can
+        differ from the PR's author when the PR was opened with another token); its
+        `answered` ids join the answered set. A marker in anyone else's comment answers
+        nothing, and that comment is excluded itself."""
         fetched = await self._fetch_comments(number)
+        repliers = {replier, ACTIONS_BOT} - {""}
         answered: set[int] = set()
         for _, raw in fetched:
             login = _mapping(raw.get("user")).get("login")
             body = str(raw.get("body") or "")
-            if replier and login == replier and REPLY_PREFIX in body:
+            if login in repliers and REPLY_PREFIX in body:
                 meta = parse_reply_meta(body)
                 if meta is not None:
                     answered.update(meta.answered)

@@ -104,8 +104,9 @@ remember what they handled by id. Fix a published change by editing it under the
   Tests: `tests/registry/test_kinds.py`.
 - **A transform** is the deterministic rewrite for a change (`rename_field`,
   `payload_shape_change`, …). Add it to the manifest schema (`src/apimend/registry/schema.py`)
-  and the matching module in `src/apimend/tools/` (`operation_transforms.py`,
-  `payload_transforms.py`, `auth_transforms.py`, `sdk_transforms.py`, `value_transforms.py`),
+  and the matching module in `src/apimend/tools/` (`transforms.py` for `rename_field`,
+  `operation_transforms.py`, `payload_transforms.py`, `auth_transforms.py`,
+  `sdk_transforms.py`, `value_transforms.py`),
   with a before/after test on a small snippet and a secret-guard check. Document it in the
   manifest spec in the same pull request.
 
