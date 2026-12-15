@@ -24,7 +24,7 @@ _log = get_logger("apimend.orchestrator.respond")
 
 @dataclass(frozen=True)
 class RespondResult:
-    action: Literal["ignored", "nothing_to_do", "replied"]
+    action: Literal["ignored", "nothing_to_do", "planned", "replied"]
     reason: str
     reply_id: int | None = None
     revision: RevisionResult | None = None

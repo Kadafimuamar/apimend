@@ -181,8 +181,8 @@ async def _learned_rules(store: MemoryStore, config: ApimendConfig) -> list[Lear
 @dataclass(frozen=True)
 class PreparedRespond:
     """What `prepare_respond` planned, and the outcome to report: ignored or nothing to
-    do (no reply in the plan), or a `replied` placeholder that publish completes. It
-    always carries the budget."""
+    do (no reply in the plan), or `planned` (a reply, and maybe a revision, that publish
+    posts and pushes). It always carries the budget."""
 
     plan: RespondPlan
     result: RespondResult
@@ -319,7 +319,7 @@ async def prepare_respond(
             notes = notes[:MAX_NOTES]
             _log.info("respond.planned", reason=reason, revision=diff is not None)
             return planned(
-                RespondResult(action="replied", reason=reason, revision=result, budget=budget),
+                RespondResult(action="planned", reason=reason, revision=result, budget=budget),
                 pull=pull.model_copy(update={"head_sha": head}),
                 answered=answered,
                 requests=len(requests),

@@ -824,7 +824,8 @@ def test_prepare_respond_writes_nothing(world: World) -> None:
     assert prepared.plan.revision.files == [CHECKOUT]
     assert prepared.plan.answered == [comment["id"]]
     assert prepared.plan.head_sha == world.head
-    assert prepared.result.action == "replied"
+    # Nothing is replied in the read-only job: publish posts the reply.
+    assert (prepared.result.action, prepared.result.reason) == ("planned", "revision")
     assert len(world.fake.writes) == writes
     assert world.remote_head() == world.head
 

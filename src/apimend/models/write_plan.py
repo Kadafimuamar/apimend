@@ -29,7 +29,7 @@ MAX_NOTES = 50
 MAX_NOTE_CHARS = 2000
 MAX_COST_CHARS = 64
 # One reply marker's `answered` list (`tools/github.MAX_REPLY_ANSWERED`, which `models/`
-# cannot import; `orchestrator/respond_publish.py` asserts the two agree).
+# cannot import; `tests/orchestrator/test_respond_publish.py` checks the two agree).
 MAX_ANSWERED = 100
 
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
