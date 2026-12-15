@@ -229,3 +229,18 @@ def test_record_test_run_passes_extra_env_to_the_tests(tmp_path: Path) -> None:
     result, _, _ = asyncio.run(record_test_run(PY, repo, env={"DJANGO_SETTINGS_MODULE": "shop.s"}))
 
     assert result.status == "passed", result.details
+
+
+def test_record_test_run_runs_only_the_selected_tests_with_extra_args(tmp_path: Path) -> None:
+    repo = tmp_path / "consumer"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests/test_pick.py").write_text("def test_a(): pass\ndef test_b(): pass\n")
+    (repo / "tests/test_skip.py").write_text("def test_broken(): assert False\n")
+
+    result, _, _ = asyncio.run(
+        record_test_run(
+            PY, repo, args=["-k", "test_a or test_broken"], paths=["tests/test_pick.py"]
+        )
+    )
+
+    assert (result.status, result.summary) == ("passed", "1 passed, 1 deselected")

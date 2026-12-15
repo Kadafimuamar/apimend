@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from apimend.errors import ConfigError
 from apimend.models import Autonomy
@@ -36,6 +36,25 @@ class Conventions(_Strict):
     learn: bool = True
 
 
+def _inside_repo(path: str) -> str:
+    """A test path or node id relative to the repo root, never an option or a way out."""
+    file = path.split("::", 1)[0]
+    if not file or file.startswith(("-", "/", "\\")) or ".." in file.replace("\\", "/").split("/"):
+        raise ValueError("must be a path inside the repository")
+    return path
+
+
+TestPath = Annotated[str, AfterValidator(_inside_repo)]
+
+
+class RepoTests(_Strict):
+    """How the Verifier runs the repo's tests (default: the whole suite, 600 s)."""
+
+    paths: list[TestPath] = Field(default_factory=list[TestPath])
+    args: list[str] = Field(default_factory=list[str])
+    timeout: float = Field(default=600.0, ge=60, le=3600)
+
+
 class ApimendConfig(_Strict):
     version: Literal[1] = 1
     providers: list[ProviderId] = Field(default_factory=list[ProviderId])
@@ -45,6 +64,7 @@ class ApimendConfig(_Strict):
     models: dict[ModelRole, ModelString] = Field(default_factory=dict[ModelRole, ModelString])
     budget: Budget = Field(default_factory=Budget)
     conventions: Conventions = Field(default_factory=Conventions)
+    tests: RepoTests = Field(default_factory=RepoTests)
 
 
 def _describe(exc: ValidationError) -> str:
