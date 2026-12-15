@@ -259,3 +259,11 @@ def test_guide_config_example_loads(tmp_path: Path) -> None:
     path = tmp_path / ".apimend.yml"
     path.write_text(found.group(1), encoding="utf-8")
     load_config(path)
+
+
+def test_readme_draft_pr_steps_say_how_to_get_the_workflow_and_other_endpoints() -> None:
+    # Found timing the README path on a fresh repo: how to fetch the example at the release
+    # tag, and that an OpenAI-compatible endpoint also needs OPENAI_BASE_URL.
+    text = _prose(README)
+    assert "raw.githubusercontent.com/manohosnyy/apimend/v0.1.0/examples/workflows/" in text
+    assert "OPENAI_BASE_URL" in text
