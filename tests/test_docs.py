@@ -308,3 +308,14 @@ def test_internal_planning_files_are_not_published() -> None:
     assert not (ROOT / "IMPLEMENTATION_PLAN.md").exists()
     assert not (ROOT / "docs/superpowers").exists()
     assert ".superpowers" in (ROOT / ".gitignore").read_text(encoding="utf-8")
+
+
+def test_readme_hero_is_the_recorded_demo() -> None:
+    text = README.read_text(encoding="utf-8")
+    hero = text[: text.index("\n## ")]
+    assert "](docs/assets/demo.gif)" in hero
+    assert (ROOT / "docs/assets/demo.gif").stat().st_size > 0
+    tape = (ROOT / "docs/assets/demo.tape").read_text(encoding="utf-8")
+    assert "Output docs/assets/demo.gif" in tape
+    assert 'Type "apimend demo"' in tape
+    assert "apimend demo" in text  # the command the GIF shows is documented

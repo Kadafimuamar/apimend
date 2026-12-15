@@ -3,6 +3,8 @@
 Dependabot for APIs: an open-source, model-agnostic engine that turns API changes into verified
 pull requests.
 
+![apimend demo: an API change fixed and verified in seconds, with no model and no API key](docs/assets/demo.gif)
+
 > Early release (0.x). Python repositories that call Stripe, GitHub or OpenAI through
 > `requests`, `httpx` or the official SDKs.
 
@@ -19,6 +21,21 @@ affects, fixes them, checks the fix against the new API contract, and opens a pu
 the evidence. It never merges. A manifest reviewed by contributors (`community`) can go as far
 as your settings allow; an unreviewed `generated` draft never gets more than a draft PR or an
 issue.
+
+## See it work (10 seconds)
+
+One command fixes a small demo shop for an API change, end to end, with no model and no API
+key (apimend 0.2.0 and later):
+
+```bash
+uvx --from 'apimend[demo]' apimend demo
+```
+
+It copies a shop that calls AcmePay (a fictional payments API) into a temporary git
+repository, rewrites its calls for an AcmePay release that renamed `source` to
+`payment_method`, runs the shop's tests while checking every request against the new OpenAPI
+spec, and commits the fix to a branch. The `demo` extra adds the shop's test tools (pytest and
+respx).
 
 ## Quickstart (60 seconds)
 

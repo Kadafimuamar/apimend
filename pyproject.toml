@@ -37,6 +37,8 @@ openai = ["pydantic-ai-slim[openai]>=1.0"]
 anthropic = ["pydantic-ai-slim[anthropic]>=1.0"]
 google = ["pydantic-ai-slim[google]>=1.0"]  # Gemini via Google AI Studio (GOOGLE_API_KEY)
 groq = ["pydantic-ai-slim[groq]>=1.0"]
+# `apimend demo` runs the demo shop's tests with this interpreter.
+demo = ["pytest>=8.0", "respx>=0.21"]
 
 [project.urls]
 Homepage = "https://github.com/manohosnyy/apimend"
@@ -79,7 +81,7 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "examples/sample-repo", "examples/sample-repo-wrapped"]
+src = ["src", "examples/sample-repo", "examples/sample-repo-wrapped", "src/apimend/demo/project"]
 extend-exclude = [".superpowers", "evals/repos", "tests/fixtures/repos"]
 
 [tool.ruff.lint]
@@ -89,6 +91,7 @@ ignore = []
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]  # fake credentials exercise secret_guard
 "examples/**/tests/**" = ["S101", "S106"]  # fake card tokens like "tok_visa"
+"src/apimend/demo/project/tests/**" = ["S101", "S106"]  # the demo shop's own tests
 
 [tool.ruff.lint.isort]
 known-first-party = ["apimend"]
@@ -97,6 +100,7 @@ known-first-party = ["apimend"]
 include = ["src", "tests", "evals"]
 exclude = [
     "examples",
+    "src/apimend/demo",
     "evals/repos",
     "tests/fixtures/repos",
     ".superpowers",
