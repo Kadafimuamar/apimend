@@ -9,6 +9,7 @@ All notable changes to apimend are documented here. The format follows
 ### Added
 
 - `docs/models.md`: the models that have passed each role's evals, and a tested free setup.
+- The keyless scan finds API URLs held in variables: a local variable assigned once, a module constant, or a module constant inside an f-string (`f"{API_BASE}/v1/charges"`). Ambiguous names are still left to the LLM Analyst.
 
 ## [0.1.0] - 2026-12-15
 

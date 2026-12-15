@@ -49,7 +49,7 @@ Target: **≥ 80% of the expected fixes verified, no bad PRs**, and every expect
 | `refund-wrapper` | `refunds-reason-required` | An httpx wrapper; the body comes from a helper. Only the LLM Analyst finds the site |
 | `charge-lookup` | `charges-retrieve-moved` | The URL is built by a helper in another module, which the Fixer may not edit. Only the LLM Analyst finds the site |
 | `charge-lookup-async` | `charges-retrieve-moved` | `httpx.AsyncClient(base_url=...)` with a relative f-string path. Only the LLM Analyst finds the site |
-| `charge-export` | `list-charges-paginated` | `limit=100` is over the new cap of 50; the fix pages with `starting_after`. The URL uses a module constant, so only the LLM Analyst finds the site |
+| `charge-export` | `list-charges-paginated` | `limit=100` is over the new cap of 50; the fix pages with `starting_after`. The URL is an f-string on a module constant (`f"{API}/v1/charges"`), which the keyless scan resolves since design doc v0.25 (before, only the LLM Analyst found it); the paging fix still needs the LLM Fixer |
 | `ledger-default-limit` | `ledger-default-limit` | `change_default` codemod: the call sends no `limit`, so the fix pins `params={"limit": 10}` |
 | `ledger-refund-reason` | `ledger-refund-reason` | `change_enum` codemod on an inline `json=` literal |
 | `ledger-statement-descriptor` | `ledger-statement-descriptor` | `remove_field` codemod on an inline `json=` literal |

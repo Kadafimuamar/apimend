@@ -323,3 +323,197 @@ def test_locate_call_nested_multiline_reports_inner_call() -> None:
     assert locate_call(source, 3) == (2, 5)
     assert locate_call(source, 4) == (2, 5)
     assert locate_call(source, 1) == (1, 7)
+
+
+# --- URLs held in variables (keyless scan) ------------------------------------------
+
+
+def _template(source: str) -> str | None:
+    """The URL template the resolver sees for the single call in `source`."""
+    from apimend.tools.http_resolver import url_template
+
+    [call] = _calls(source)
+    return url_template(call.url_value or call.url_source or "")
+
+
+def test_inline_literal_url_needs_no_resolution() -> None:
+    [call] = _calls(
+        """
+        import requests
+        def f():
+            return requests.get("https://api.acmepay.example/v1/charges")
+        """
+    )
+    assert call.url_value is None
+    assert call.url_source == '"https://api.acmepay.example/v1/charges"'
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (  # a local variable bound once to an f-string
+            """
+            import requests
+            def f(cid):
+                url = f"https://api.acmepay.example/v1/charges/{cid}"
+                return requests.get(url)
+            """,
+            "https://api.acmepay.example/v1/charges/{}",
+        ),
+        (  # a module constant
+            """
+            import requests
+            CHARGES_URL = "https://api.acmepay.example/v1/charges"
+            def f():
+                return requests.post(CHARGES_URL, json={})
+            """,
+            "https://api.acmepay.example/v1/charges",
+        ),
+        (  # an inline f-string with a module constant for the base
+            """
+            import httpx
+            API: str = "https://api.acmepay.example"
+            def f(cid):
+                return httpx.get(f"{API}/v1/charges/{cid}")
+            """,
+            "https://api.acmepay.example/v1/charges/{}",
+        ),
+        (  # a local variable whose f-string uses a module constant
+            """
+            import requests
+            API = "https://api.acmepay.example"
+            def f(cid):
+                url = f"{API}/v1/charges/{cid}"
+                return requests.get(url)
+            """,
+            "https://api.acmepay.example/v1/charges/{}",
+        ),
+        (  # a local variable bound to a module constant
+            """
+            import requests
+            CHARGES_URL = "https://api.acmepay.example/v1/charges"
+            def f():
+                url = CHARGES_URL
+                return requests.get(url)
+            """,
+            "https://api.acmepay.example/v1/charges",
+        ),
+        (  # a method: class attributes are not in a method's scope, the module's are
+            """
+            import requests
+            API = "https://api.acmepay.example"
+            class Client:
+                API = "https://evil.example"
+                def charges(self):
+                    return requests.get(f"{API}/v1/charges")
+            """,
+            "https://api.acmepay.example/v1/charges",
+        ),
+    ],
+)
+def test_url_held_in_a_variable_is_resolved(source: str, expected: str) -> None:
+    assert _template(source) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """
+        import requests
+        def f(flag):
+            url = "https://api.acmepay.example/v1/charges"
+            if flag:
+                url = "https://api.acmepay.example/v1/refunds"
+            return requests.get(url)
+        """,
+        """
+        import requests
+        def f(url):
+            return requests.get(url)
+        """,
+        """
+        import requests
+        def f():
+            url = build_url()
+            return requests.get(url)
+        """,
+        """
+        import requests
+        URL = "https://api.acmepay.example/v1/charges"
+        URL = "https://api.acmepay.example/v1/refunds"
+        def f():
+            return requests.get(URL)
+        """,
+        """
+        import requests
+        URL = "https://api.acmepay.example/v1/charges"
+        def switch():
+            global URL
+            URL = "https://api.acmepay.example/v1/refunds"
+        def f():
+            return requests.get(URL)
+        """,
+        """
+        import requests
+        if DEBUG:
+            URL = "https://api.acmepay.example/v1/charges"
+        def f():
+            return requests.get(URL)
+        """,
+        """
+        import requests
+        def outer():
+            url = "https://api.acmepay.example/v1/charges"
+            def inner():
+                return requests.get(url)
+            return inner
+        """,
+        """
+        import requests
+        from settings import URL
+        def f():
+            return requests.get(URL)
+        """,
+    ],
+    ids=[
+        "assigned-twice",
+        "parameter",
+        "not-a-string",
+        "module-constant-assigned-twice",
+        "rebound-through-global",
+        "conditional-module-constant",
+        "closure-variable",
+        "imported-name",
+    ],
+)
+def test_ambiguous_url_variable_stays_unresolved(source: str) -> None:
+    [call] = _calls(source)
+    assert call.url_value is None
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        """
+        import requests
+        API = "https://api.acmepay.example"
+        def f(API):
+            return requests.get(f"{API}/v1/charges")
+        """,
+        """
+        import requests
+        API = "https://api.acmepay.example"
+        def f():
+            return requests.get(f"{API!r}/v1/charges")
+        """,
+    ],
+    ids=["shadowed-by-a-parameter", "conversion"],
+)
+def test_fstring_constant_is_not_inlined_when_unsafe(source: str) -> None:
+    assert _template(source) == "{}/v1/charges"
+
+
+def test_unparseable_module_keeps_the_inline_behaviour() -> None:
+    source = "import requests\nrequests.get(url)\ndef broken(:\n"
+    [call] = find_http_calls_in_source(source, "m.py")
+    assert call.url_value is None
