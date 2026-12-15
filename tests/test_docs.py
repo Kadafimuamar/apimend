@@ -142,7 +142,7 @@ def test_action_token_input_points_to_security() -> None:
 
 
 def test_readme_quickstart_uses_a_bundled_manifest() -> None:
-    ids = re.findall(r"apimend scan \S+ --manifest (\S+)", README.read_text(encoding="utf-8"))
+    ids = re.findall(r"apimend scan \S+ --manifest ([^\s`]+)", README.read_text(encoding="utf-8"))
     assert ids
     bundled = registry_ids()
     for manifest_id in ids:
@@ -173,3 +173,45 @@ def test_schema_docstring_names_the_cli() -> None:
     doc = schema.__doc__ or ""
     assert "python -m apimend.registry.schema" not in doc
     assert "apimend registry schema" in doc
+
+
+def test_readme_draft_pr_steps_cover_what_a_new_user_must_edit() -> None:
+    # The example workflows also set spec/to-spec and install the repo with uv; a user who
+    # only changes `manifest:` must be told about both, and about the respond step's keys.
+    text = _prose(README)
+    for needle in ("`spec`", "`to-spec`", "uv sync --locked", "`python`", "`respond`"):
+        assert needle in text, needle
+
+
+def test_readme_does_not_overstate_manifest_review() -> None:
+    text = _prose(README)
+    assert "reviewed by people" not in text
+    assert "from reviewed manifests" not in text
+    assert "`generated`" in text
+
+
+def test_readme_states_where_the_contract_check_records() -> None:
+    text = _prose(README)
+    assert "before any mock" not in text
+    for needle in ("`responses`", "`respx`", "not verified"):
+        assert needle in text, needle
+
+
+def test_readme_pre_release_path_scans_the_users_repo() -> None:
+    assert "uv run --project" in _prose(README)
+
+
+def test_readme_names_the_models_the_action_installs() -> None:
+    text = _prose(README)
+    for extra in ("openai", "anthropic", "google", "groq"):
+        assert f"`{extra}`" in text, extra
+
+
+def test_no_stale_pointers_to_the_old_readme() -> None:
+    design = _prose(ROOT / "docs/design-doc.md")
+    assert 'README, "GitHub Action"' not in design
+    assert "docs/guide.md" in _prose(ROOT / "docs/runbooks/release.md")
+
+
+def test_security_limits_are_categories() -> None:
+    assert "letters-only" not in _prose(SECURITY)

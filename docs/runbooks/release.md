@@ -18,8 +18,8 @@ Publishing (after approval of the `pypi` environment) and drafts a GitHub releas
 1. Run `uv version X.Y.Z`, which updates `pyproject.toml` and re-locks `uv.lock` (CI runs
    `uv sync --locked`, so a stale lock fails). Date the `CHANGELOG.md` entry (replace
    `unreleased`), and commit `pyproject.toml`, `uv.lock` and `CHANGELOG.md` together.
-2. Bump the `manohosnyy/apimend@vX.Y.Z` pins in `examples/workflows/*.yml` (and the README) to the
-   new tag, in the same commit.
+2. Bump the `manohosnyy/apimend@vX.Y.Z` pins in `examples/workflows/*.yml`, the README and
+   `docs/guide.md` to the new tag, in the same commit.
 3. Tag and push:
 
    ```bash

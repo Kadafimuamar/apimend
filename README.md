@@ -13,10 +13,12 @@ moves, a webhook payload changes shape. Dependabot and Renovate bump the SDK ver
 don't touch the calls your code makes, so the breakage shows up in production or in a
 deprecation email.
 
-apimend reads what changed in the provider's API (a migration manifest, built from the two
-OpenAPI specs and reviewed by people), finds the call sites in your repository that the change
+apimend reads what changed in the provider's API (a migration manifest for each API release,
+built from the two OpenAPI specs), finds the call sites in your repository that the change
 affects, fixes them, checks the fix against the new API contract, and opens a pull request with
-the evidence. It never merges.
+the evidence. It never merges. A manifest reviewed by contributors (`community`) can go as far
+as your settings allow; an unreviewed `generated` draft never gets more than a draft PR or an
+issue.
 
 ## Quickstart (60 seconds)
 
@@ -42,8 +44,9 @@ changes are fixed by a deterministic rewrite, `assisted` ones need a model, `rep
 need a human. Under each change are the call sites it affects, as `file:line:column` and call
 style. `scan` makes no edits.
 
-Before the 0.1.0 release is on PyPI, run it from a clone instead: `uv sync`, then
-`uv run apimend …` with the same arguments.
+Before the 0.1.0 release is on PyPI, use a clone of this repository instead: from your
+repository, run
+`uv run --project /path/to/apimend apimend scan . --manifest github/github-2026-03-10`.
 
 ## Get draft PRs (about 10 minutes)
 
@@ -51,8 +54,14 @@ The GitHub Action runs apimend on a schedule and opens a draft PR for each API r
 code needs to adopt.
 
 1. Copy [`examples/workflows/apimend.yml`](examples/workflows/apimend.yml) to
-   `.github/workflows/` in your repository. Set `manifest:` in both jobs to a bundled id (from
-   `apimend registry list`) or a manifest file in your repository.
+   `.github/workflows/` in your repository, and edit it:
+   - Set `manifest:` in both jobs to a bundled id (from `apimend registry list`) or a manifest
+     file in your repository.
+   - Delete the `spec` and `to-spec` lines unless your manifest doesn't pin its specs (bundled
+     ones do).
+   - The `prepare` job installs your repository with `uv sync --locked`, so its tests run in
+     `.venv`. If you don't use uv, replace that step with your own install and set the
+     action's `python` input to the interpreter it creates.
 2. `assisted` changes need a model. Add its key as a repository secret and pass it through the
    `prepare` step's `model-env` input, never the step's `env:` (see the commented lines in the
    example), and name the model in `.apimend.yml` (below). Use a dedicated key with a spend
@@ -62,9 +71,9 @@ code needs to adopt.
 4. Run the workflow from the Actions tab (or wait for the daily schedule).
 
 A PR carries the changed call sites, the verification results and the cost. To ask for a change,
-copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respond.yml) too and
-comment `/apimend fix <instruction>` on the PR: apimend pushes one verified revision and
-replies.
+copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respond.yml) too (with
+the same edits, and the same `model-env` on its `respond` step) and comment
+`/apimend fix <instruction>` on the PR: apimend pushes one verified revision and replies.
 
 The examples pin `manohosnyy/apimend@v0.1.0`, which resolves once that release is published;
 until then pin a commit SHA. Every command, input and option is in
@@ -75,9 +84,11 @@ until then pin a commit SHA. Every command, input and option is in
 A fix becomes a PR only if it passes these checks, all run on your repository:
 
 - **Contract check.** Your tests run while apimend records every outgoing request at the client
-  layer, before any mock intercepts it, and validates it against the new OpenAPI spec. So it
-  works even when your tests mock the API. Webhook handlers run on a payload generated from the
-  new spec.
+  layer (`requests` and `httpx` sessions), before transport-level mocks such as `responses` or
+  `respx` intercept it, and validates it against the new OpenAPI spec. So it works when your
+  tests mock the API that way. If a test patches the call itself, nothing is recorded and the
+  fix is not verified. Fixes to SDK calls are checked by your tests and the Critic instead.
+  Webhook handlers run on a payload generated from the new spec.
 - **Your tests.** The repository's own test suite must pass.
 - **Secret guard.** The diff may change how a credential is sent, never its value or where it
   comes from.
@@ -108,7 +119,7 @@ What each job can reach, the accepted risks and how to report a vulnerability:
 
 | | Dependabot, Renovate | Coding agents | apimend |
 |---|---|---|---|
-| Notices an API change | SDK version bumps | when asked | from reviewed manifests of each API release |
+| Notices an API change | SDK version bumps | when asked | from a manifest for each API release |
 | Changes your call sites | no | yes | yes |
 | Checks the fix against the new API contract | no | not built in | yes, every request your tests make |
 | Output | version bump PR | a diff | a verified draft PR, an issue or a report |
@@ -119,8 +130,10 @@ What each job can reach, the accepted risks and how to report a vulnerability:
 - **Call styles:** `requests`, `httpx`, the official SDKs, and webhook handlers.
 - **Providers:** Stripe, GitHub and OpenAI (bundled manifests); any provider with an OpenAPI
   spec through a manifest you write.
-- **Models:** any `provider:model` that pydantic-ai supports, including OpenAI-compatible
-  endpoints. Deterministic changes need no model. A capability matrix of which models pass
+- **Models:** `provider:model` strings. The Action includes the `openai`, `anthropic`,
+  `google` and `groq` providers, plus any OpenAI-compatible endpoint (`openai-chat:<model>`
+  with `OPENAI_BASE_URL`); with the CLI, install the extra for your provider. Deterministic
+  changes need no model. A capability matrix of which models pass
   which roles is coming.
 - **Delivery:** the CLI and the GitHub Action. No hosted service.
 

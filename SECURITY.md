@@ -89,8 +89,8 @@ hostile repository. They are best-effort:
 - **Text in PR bodies and replies** is escaped so that model or plan text can't add links,
   mentions or HTML. Routing reasons and contract-check messages are escaped for table cells
   only, and `#N` cross-links in notes are not kept as links.
-- **The memory text filter** drops reasons and rules that look like they carry a credential. A
-  short, lowercase, letters-only value after a credential word can get through.
+- **The memory text filter** drops reasons and rules that look like they carry a credential.
+  Some short values after a credential word can get through.
 - **Process cleanup on macOS.** Outside Linux, killing the test process group is best-effort:
   a process that detaches with `setsid` can outlive the run.
 
