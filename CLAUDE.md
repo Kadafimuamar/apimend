@@ -82,10 +82,11 @@ ChangeEvent → ImpactReport → MigrationPlan → diff → VerificationReport �
 
 ## Build order
 
-Follow `IMPLEMENTATION_PLAN.md`: vertical slices S0–S10, one at a time. Deterministic slices (S0–S3) come before any LLM agent. A slice is done only when its "Done when" list and the global Definition of Done are met; tick the checkboxes in the plan as part of the PR. Its pre-approved dependency list counts as asking first.
+Follow `.superpowers/IMPLEMENTATION_PLAN.md` (local and git-ignored: the build plan is not published): vertical slices S0–S10, one at a time. Deterministic slices (S0–S3) come before any LLM agent. A slice is done only when its "Done when" list and the global Definition of Done are met; tick the checkboxes in the plan as part of the PR. Its pre-approved dependency list counts as asking first.
 
 ## Working style for Claude Code
 
+- Design specs and implementation plans go in `.superpowers/specs/` and `.superpowers/plans/` (git-ignored), never in the published tree.
 - For changes spanning more than one package (e.g. `models/` + `agents/`), propose a short plan first.
 - Keep PRs small and focused on one build step or one component.
 - Run `ruff`, `pyright` and `pytest` before declaring a task done.

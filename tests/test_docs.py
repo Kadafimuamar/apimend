@@ -290,3 +290,21 @@ def test_tested_models_are_backed_by_eval_results() -> None:
 def test_readme_and_guide_link_the_tested_models() -> None:
     for doc in (README, GUIDE):
         assert "models.md)" in doc.read_text(encoding="utf-8"), doc.name
+
+
+def test_readme_says_what_works_without_a_model() -> None:
+    from apimend.models import DETERMINISTIC_TRANSFORMS, WEBHOOK_CODEMODS
+
+    text = README.read_text(encoding="utf-8")
+    assert "## What needs a model" in text
+    section = text[text.index("## What needs a model") :]
+    section = section[: section.index("\n## ", 1)]
+    for transform in sorted(DETERMINISTIC_TRANSFORMS | WEBHOOK_CODEMODS):
+        assert f"`{transform}`" in section, transform
+    assert "docs/models.md)" in section
+
+
+def test_internal_planning_files_are_not_published() -> None:
+    assert not (ROOT / "IMPLEMENTATION_PLAN.md").exists()
+    assert not (ROOT / "docs/superpowers").exists()
+    assert ".superpowers" in (ROOT / ".gitignore").read_text(encoding="utf-8")
