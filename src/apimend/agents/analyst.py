@@ -3,7 +3,7 @@
 `StaticAnalyst` is the deterministic version: ast-grep call search plus URL resolution
 against the `from_version` spec, and calls to the change's `sdk_symbols`. Every site it
 reports is certain (`confidence=1.0`). A change to one request-body field skips the calls
-that certainly don't send it (`SENT_FIELD_KINDS`, `tools/body_keys.py`).
+that certainly escape it (`may_be_affected`, `tools/body_keys.py`).
 
 `LLMAnalyst` adds the sites static rules miss (wrappers, URLs built across functions,
 base URLs from settings). Static sites stay as they are; every site the model claims is
@@ -79,15 +79,26 @@ SENT_FIELD_KINDS = frozenset(
 )
 
 
-def may_send_field(event: ChangeEvent, keys: Sequence[str] | None) -> bool:
-    """False only when the change is to a body field a call certainly doesn't send:
-    `keys` (`HttpCall.body_keys`, `SdkCall.body_keys`) known and without the field."""
-    if keys is None or event.kind not in SENT_FIELD_KINDS:
+# Kinds where a request-body field becomes required. Nested (`/a/b`), it matters only to
+# calls that send the parent `a`; top-level (`/a`), only to calls that don't send `a`.
+REQUIRED_FIELD_KINDS = frozenset(
+    {"new-required-request-property", "request-property-became-required"}
+)
+
+
+def may_be_affected(event: ChangeEvent, keys: Sequence[str] | None) -> bool:
+    """False only when a call certainly escapes a change to one request-body field, by
+    the top-level fields it certainly sends (`HttpCall.body_keys`, `SdkCall.body_keys`):
+    it doesn't send a removed, retyped or narrowed field, or the parent of a nested field
+    that became required; or it already sends a top-level field that became required."""
+    if keys is None or event.location != "request.body" or not event.pointer.startswith("/"):
         return True
-    if event.location != "request.body" or not event.pointer.startswith("/"):
-        return True
-    field = event.pointer[1:].split("/", 1)[0].replace("~1", "/").replace("~0", "~")
-    return field in keys
+    segments = [s.replace("~1", "/").replace("~0", "~") for s in event.pointer[1:].split("/")]
+    if event.kind in SENT_FIELD_KINDS:
+        return segments[0] in keys
+    if event.kind in REQUIRED_FIELD_KINDS:
+        return segments[0] in keys if len(segments) > 1 else segments[0] not in keys
+    return True
 
 
 class StaticAnalyst:
@@ -118,7 +129,7 @@ class StaticAnalyst:
                 found_by="static",
             )
             for r in resolved
-            if star or (r.operation == event.operation and may_send_field(event, r.call.body_keys))
+            if star or (r.operation == event.operation and may_be_affected(event, r.call.body_keys))
         ]
         sites.extend(
             CallSite(
@@ -131,7 +142,7 @@ class StaticAnalyst:
                 found_by="static",
             )
             for c in await self._sdk_calls(state.source_dir, event.sdk_symbols)
-            if star or may_send_field(event, c.body_keys)
+            if star or may_be_affected(event, c.body_keys)
         )
         sites.sort(key=lambda s: (s.file, s.line, s.column))
         return ImpactReport(change_id=event.change_id, call_sites=sites)
@@ -378,13 +389,13 @@ class LLMAnalyst:
         unresolved = [
             c
             for c in await self._static.unresolved_calls(root)
-            if may_send_field(event, c.body_keys)
+            if may_be_affected(event, c.body_keys)
         ]
-        # Calls that certainly don't send the changed field: not leads, never sites.
+        # Calls that certainly escape the change: not leads, never sites.
         cleared = {
             (c.file, c.line)
             for c in await self._static.http_calls(root)
-            if not may_send_field(event, c.body_keys)
+            if not may_be_affected(event, c.body_keys)
         }
         mentions, http_modules = await asyncio.to_thread(self._leads, files, event)
         mentions = [m for m in mentions if (m.file, m.line) not in cleared]
