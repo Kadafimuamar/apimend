@@ -66,7 +66,7 @@ GIT_ISOLATION: Final = (
     "-c",
     "maintenance.autoDetach=false",
 )
-_BOT_ENV = {
+BOT_IDENTITY = {
     "GIT_AUTHOR_NAME": "apimend",
     "GIT_AUTHOR_EMAIL": "apimend@localhost",
     "GIT_COMMITTER_NAME": "apimend",
@@ -812,7 +812,7 @@ async def _commit_tree(git_root: Path, tree: str, *, parent: str, message: str) 
         await run_git(
             ["-c", "commit.gpgsign=false", "commit-tree", tree, "-p", parent, "-m", message],
             cwd=git_root,
-            env=_BOT_ENV,
+            env=BOT_IDENTITY,
         )
     ).strip()
 
