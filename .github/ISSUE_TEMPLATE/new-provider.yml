@@ -1,0 +1,43 @@
+name: New provider or API release
+description: Propose a migration manifest for a provider or a new API release.
+title: "manifest: <provider> <from> → <to>"
+labels: [manifest]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thanks! A manifest describes what changed between two API versions and how calling
+        code should be fixed. See CONTRIBUTING.md, "Write a manifest".
+  - type: input
+    id: provider
+    attributes:
+      label: Provider
+      description: The API provider (for example Stripe, GitHub, OpenAI).
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: API versions
+      description: The version being left and the version being adopted.
+      placeholder: 2026-08-26.dahlia → 2026-09-30.endive
+    validations:
+      required: true
+  - type: textarea
+    id: specs
+    attributes:
+      label: OpenAPI specs and changelog
+      description: Where the two spec versions and the provider's changelog are published.
+    validations:
+      required: true
+  - type: textarea
+    id: call-styles
+    attributes:
+      label: How code calls this API
+      description: requests, httpx, the official SDK (which package and version), webhooks.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I can draft and review the manifest myself.

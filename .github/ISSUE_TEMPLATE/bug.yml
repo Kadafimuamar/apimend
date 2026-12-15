@@ -1,0 +1,37 @@
+name: Bug report
+description: Something apimend did wrong, or a crash.
+title: "bug: <what happened>"
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Remove tokens, keys and private code from everything you paste. For a security
+        problem, use SECURITY.md instead of this form.
+  - type: input
+    id: version
+    attributes:
+      label: apimend version
+      description: Output of `apimend --version`, or the Action ref you pinned.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: What you ran
+      description: The command or workflow, and the manifest id or file.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What happened
+      description: The output or job summary, with secrets removed.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected

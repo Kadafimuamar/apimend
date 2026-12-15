@@ -5,13 +5,18 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any, cast
+
+import yaml
 
 from apimend import cli
 from apimend.tools.sandbox import ENV_ALLOWLIST
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs/guide.md"
-DOCS: tuple[Path, ...] = (GUIDE,)
+CONTRIBUTING = ROOT / "CONTRIBUTING.md"
+ISSUE_FORMS = ROOT / ".github/ISSUE_TEMPLATE"
+DOCS: tuple[Path, ...] = (GUIDE, CONTRIBUTING)
 
 _LINK = re.compile(r"\]\(([^)\s]+)\)")
 
@@ -71,6 +76,35 @@ def test_guide_keeps_the_readme_reference() -> None:
         "registry draft",
         "--pass-env",
         "binary",
+    )
+    for fact in facts:
+        assert fact in text, fact
+
+
+def _yaml(path: Path) -> dict[str, Any]:
+    return cast(dict[str, Any], yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
+def test_issue_forms_parse() -> None:
+    for name in ("new-provider.yml", "new-kind.yml", "bug.yml"):
+        form = _yaml(ISSUE_FORMS / name)
+        assert form["name"], name
+        assert form["description"], name
+        assert form["body"], name
+        assert all("type" in item for item in form["body"]), name
+    config = _yaml(ISSUE_FORMS / "config.yml")
+    assert config["blank_issues_enabled"] is False
+    assert any("security" in link["url"].lower() for link in config["contact_links"])
+
+
+def test_contributing_covers_manifests() -> None:
+    text = _prose(CONTRIBUTING)
+    facts = (
+        "apimend registry draft",
+        "apimend registry check",
+        "docs/manifest-spec.md",
+        "never change",
+        "Conventional Commits",
     )
     for fact in facts:
         assert fact in text, fact
