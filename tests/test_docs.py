@@ -10,6 +10,7 @@ from typing import Any, cast
 import yaml
 
 from apimend import cli
+from apimend.registry.loader import registry_ids
 from apimend.tools.sandbox import ENV_ALLOWLIST
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +18,8 @@ GUIDE = ROOT / "docs/guide.md"
 CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 ISSUE_FORMS = ROOT / ".github/ISSUE_TEMPLATE"
 SECURITY = ROOT / "SECURITY.md"
-DOCS: tuple[Path, ...] = (GUIDE, CONTRIBUTING, SECURITY)
+README = ROOT / "README.md"
+DOCS: tuple[Path, ...] = (GUIDE, CONTRIBUTING, SECURITY, README)
 
 _LINK = re.compile(r"\]\(([^)\s]+)\)")
 
@@ -137,3 +139,29 @@ def test_security_is_linked_from_the_other_docs() -> None:
 def test_action_token_input_points_to_security() -> None:
     action = _yaml(ROOT / "action.yml")
     assert "SECURITY.md" in action["inputs"]["github-token"]["description"]
+
+
+def test_readme_quickstart_uses_a_bundled_manifest() -> None:
+    ids = re.findall(r"apimend scan \S+ --manifest (\S+)", README.read_text(encoding="utf-8"))
+    assert ids
+    bundled = registry_ids()
+    for manifest_id in ids:
+        assert manifest_id in bundled, manifest_id
+
+
+def test_readme_has_the_launch_sections() -> None:
+    text = README.read_text(encoding="utf-8")
+    headings = (
+        "## Quickstart",
+        "## Get draft PRs",
+        "## How verification works",
+        "## Safety",
+        "## How it compares",
+        "## Scope",
+    )
+    for heading in headings:
+        assert heading in text, heading
+    assert "pre-alpha" not in text
+    assert "(S4)" not in text
+    for needle in ("pipx install apimend", "SECURITY.md)", "docs/guide.md)", "CONTRIBUTING.md)"):
+        assert needle in text, needle
