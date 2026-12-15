@@ -106,3 +106,21 @@ def test_resolve_call_against_the_old_spec(fixtures_dir: Path) -> None:
 )
 def test_hostile_url_arguments_do_not_crash(source: str) -> None:
     assert url_template(source) is None
+
+
+def test_resolve_call_uses_the_variable_value(fixtures_dir: Path) -> None:
+    spec = load_spec(fixtures_dir / "acmepay" / "openapi-2026-05-01.json")
+    call = HttpCall(
+        file="m.py",
+        line=3,
+        column=12,
+        client="requests",
+        method="POST",
+        url_source="CHARGES_URL",
+        url_value="'https://api.acmepay.example/v1/charges'",
+    )
+
+    resolved = resolve_call(call, spec)
+
+    assert resolved is not None
+    assert resolved.operation == OperationRef(method="POST", path="/v1/charges")

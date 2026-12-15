@@ -17,6 +17,7 @@ from apimend.cli import app
 from apimend.config import ApimendConfig
 from apimend.errors import ConfigError
 from apimend.log import get_logger
+from apimend.models import RunState
 
 runner = CliRunner()
 
@@ -597,3 +598,20 @@ def test_scan_unknown_manifest_is_a_user_error(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "no manifest file apimend/acme.yml" in result.stderr
     assert "no registry manifest with that id" in result.stderr
+
+
+def test_scan_finds_a_url_held_in_a_variable(tmp_path: Path) -> None:
+    (tmp_path / "billing.py").write_text(
+        "import requests\n\n"
+        'CHARGES_URL = "https://api.acmepay.example/v1/charges"\n\n\n'
+        "def charge(token):\n"
+        '    return requests.post(CHARGES_URL, json={"source": token})\n',
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["scan", str(tmp_path), "--static", "--json", *SCAN_OPTIONS])
+
+    assert result.exit_code == 0, result.stderr
+    state = RunState.model_validate_json(result.stdout)
+    sites = {(s.file, s.line) for impact in state.impacts for s in impact.call_sites}
+    assert ("billing.py", 7) in sites

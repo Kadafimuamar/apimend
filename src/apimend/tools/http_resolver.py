@@ -1,8 +1,10 @@
 """Resolve a call's URL argument to an OpenAPI operation.
 
-Only literal URLs and f-strings with a literal scheme and host are resolved. Anything
-built at runtime (`BASE + "/v1"`, `f"{settings.API}/v1"`) returns `None` here; the
-LLM Analyst handles those from S4.
+Only literal URLs and f-strings with a literal scheme and host are resolved: written in
+the call, or held in a variable or module constant that `url_values` can pin to one value
+(`HttpCall.url_value`). Anything built at runtime (`BASE + "/v1"`,
+`f"{settings.API}/v1"`, a URL from a helper) returns `None` here; the LLM Analyst
+handles those from S4.
 """
 
 from __future__ import annotations
@@ -124,9 +126,10 @@ def match_path(path: str, templates: Iterable[str]) -> str | None:
 
 def resolve_call(call: HttpCall, spec: SpecIndex) -> ResolvedCall | None:
     """The spec operation `call` hits, or None if it can't be resolved statically."""
-    if call.method is None or call.url_source is None:
+    source = call.url_value or call.url_source
+    if call.method is None or source is None:
         return None
-    url = url_template(call.url_source)
+    url = url_template(source)
     if url is None:
         return None
     path = strip_server(url, spec.servers)

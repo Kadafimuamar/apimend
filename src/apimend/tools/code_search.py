@@ -18,6 +18,7 @@ from ast_grep_py import SgNode, SgRoot
 from pydantic import BaseModel, ConfigDict
 
 from apimend.log import get_logger
+from apimend.tools.url_values import url_values
 
 _log = get_logger("apimend.tools.code_search")
 
@@ -52,6 +53,9 @@ class HttpCall(BaseModel):
     client: str  # requests | requests.Session | httpx | httpx.Client | httpx.AsyncClient
     method: str | None  # upper case; None when not a string literal
     url_source: str | None  # exact source text of the URL argument
+    # The string or f-string the URL argument stands for when that isn't the argument
+    # itself: a variable bound once, or module string constants inlined (`url_values`).
+    url_value: str | None = None
 
 
 class SdkCall(BaseModel):
@@ -253,7 +257,13 @@ def find_http_calls_in_source(source: str, file: str) -> list[HttpCall]:
                 url_source=url,
             )
         )
-    return calls
+    if not calls:
+        return calls
+    values = url_values(source, [(c.line, c.url_source) for c in calls])
+    return [
+        c if value is None else c.model_copy(update={"url_value": value})
+        for c, value in zip(calls, values, strict=True)
+    ]
 
 
 def _imports(root: SgNode) -> tuple[dict[str, str], dict[str, str]]:
