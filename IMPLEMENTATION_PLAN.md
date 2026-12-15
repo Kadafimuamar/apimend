@@ -270,7 +270,8 @@ Run as a test, not live: `test_s9_demo_one_release_three_outcomes` (manifest `te
 **Tasks**
 - [x] README: problem, 60-second quickstart, how verification works, safety guarantees, comparison with Dependabot and coding agents.
   - PR 4 (docs) done; the full reference moved to `docs/guide.md`.
-- [ ] Model capability matrix published from evals (which models pass which roles).
+- [x] Model capability matrix published from evals (which models pass which roles).
+  - Published as `docs/models.md` from the existing eval results (one or more passing models per role). The full multi-model matrix moved to Later.
 - [ ] Dogfood on 3–5 real open-source Python repos that use Stripe, GitHub or OpenAI APIs, running on **forks**; only open upstream PRs with maintainer interest.
 - [x] `CONTRIBUTING.md` with a "write a manifest" guide; issue templates for new providers and kinds.
   - PR 4 (docs) done, with `SECURITY.md`.
@@ -287,6 +288,7 @@ Run as a test, not live: `test_s9_demo_one_release_three_outcomes` (manifest `te
 ---
 
 ## Later (not planned yet)
+- Full model capability matrix: run every eval suite on more models (several per role) and extend `docs/models.md`.
 - More languages (TypeScript first), more providers.
 - GitHub App and hosted registry API.
 - Signed `provider`-tier manifests (Sigstore).

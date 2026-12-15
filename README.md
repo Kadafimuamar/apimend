@@ -139,8 +139,8 @@ What each job can reach, the accepted risks and how to report a vulnerability:
 - **Models:** `provider:model` strings. The Action includes the `openai`, `anthropic`,
   `google` and `groq` providers, plus any OpenAI-compatible endpoint (`openai-chat:<model>`
   with `OPENAI_BASE_URL`); with the CLI, install the extra for your provider. Deterministic
-  changes need no model. A capability matrix of which models pass
-  which roles is coming.
+  changes need no model. Which models have passed each role's evals, with a tested free
+  setup: [docs/models.md](docs/models.md).
 - **Delivery:** the CLI and the GitHub Action. No hosted service.
 
 ## Configuration

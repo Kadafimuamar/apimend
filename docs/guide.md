@@ -97,7 +97,8 @@ pipx install 'apimend[openai]'   # or anthropic, google, groq
 
 Models are `provider:model` strings (`openai:<model>`, `anthropic:<model>`,
 `groq:openai/gpt-oss-120b`, …). Any OpenAI-compatible endpoint works through `openai-chat:<model>`
-with `OPENAI_BASE_URL` set.
+with `OPENAI_BASE_URL` set. Which models have passed each role's evals, and a tested free setup:
+[models.md](models.md).
 
 - **Analyst.** With a model, `scan` also finds the sites static rules miss (wrapper clients,
   URLs built across functions, base URLs from settings), each with a confidence and a reason.
