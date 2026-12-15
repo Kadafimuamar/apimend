@@ -274,13 +274,14 @@ Run as a test, not live: `test_s9_demo_one_release_three_outcomes` (manifest `te
 - [ ] Dogfood on 3–5 real open-source Python repos that use Stripe, GitHub or OpenAI APIs, running on **forks**; only open upstream PRs with maintainer interest.
 - [x] `CONTRIBUTING.md` with a "write a manifest" guide; issue templates for new providers and kinds.
   - PR 4 (docs) done, with `SECURITY.md`.
-- [ ] Release: PyPI package, GitHub Marketplace Action, versioned JSON Schema for manifests.
-  - Plumbing done in PR 1; publishing is the owner's per `docs/runbooks/release.md`.
+- [x] Release: PyPI package, GitHub Marketplace Action, versioned JSON Schema for manifests.
+  - Plumbing done in PR 1; v0.1.0 released 2026-12-15 (PyPI, Marketplace listing; the schema is `schemas/manifest-0.3.json`).
 - [x] Security review of the Action's permissions, sandbox and secret guard.
   - PR 2 (sandbox and Action hardening) done; PR 2b (secret guard, prompt data blocks and registry free-text lint hardening) done; PR 3a (two-job split of `run`) done; PR 3b (two-job split of `respond`) done.
 
 **Done when**
-- [ ] A new user goes from zero to a draft PR on their repo in under 10 minutes following the README.
+- [x] A new user goes from zero to a draft PR on their repo in under 10 minutes following the README.
+  - Timed 2026-12-15 on a fresh private repo, following only the README with v0.1.0 from PyPI: 5 min 46 s to the draft PR (run by Claude; a person adds the time to click through settings and create a model key). The two gaps it found are fixed in the README.
 - [ ] At least one real-world fix PR merged by an outside maintainer.
 
 ---

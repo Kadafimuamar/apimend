@@ -138,8 +138,8 @@ Copy [`examples/workflows/apimend.yml`](../examples/workflows/apimend.yml) to
 `.github/workflows/` in the repository to keep current. Put the manifest in the repository (or
 use a bundled id), plus both specs unless the manifest pins them (`spec` / `to-spec` inputs).
 Enable *Settings → Actions → General → Allow GitHub Actions to create and approve pull
-requests*. The example pins `manohosnyy/apimend@v0.1.0`, which resolves once that release is
-published; until then pin a commit SHA. Pin a release tag, or better its commit SHA.
+requests*. The example pins `manohosnyy/apimend@v0.1.0`. Pin a release tag, or better its
+commit SHA.
 
 ### Two jobs
 

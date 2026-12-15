@@ -197,8 +197,12 @@ def test_readme_states_where_the_contract_check_records() -> None:
         assert needle in text, needle
 
 
-def test_readme_pre_release_path_scans_the_users_repo() -> None:
-    assert "uv run --project" in _prose(README)
+def test_docs_have_no_pre_release_notes() -> None:
+    # v0.1.0 is on PyPI and the Marketplace: no "until the release" workarounds.
+    for doc in (README, GUIDE):
+        text = _prose(doc)
+        for stale in ("resolves once", "until then pin", "Before the 0.1.0 release"):
+            assert stale not in text, (doc.name, stale)
 
 
 def test_readme_names_the_models_the_action_installs() -> None:
@@ -255,3 +259,11 @@ def test_guide_config_example_loads(tmp_path: Path) -> None:
     path = tmp_path / ".apimend.yml"
     path.write_text(found.group(1), encoding="utf-8")
     load_config(path)
+
+
+def test_readme_draft_pr_steps_say_how_to_get_the_workflow_and_other_endpoints() -> None:
+    # Found timing the README path on a fresh repo: how to fetch the example at the release
+    # tag, and that an OpenAI-compatible endpoint also needs OPENAI_BASE_URL.
+    text = _prose(README)
+    assert "raw.githubusercontent.com/manohosnyy/apimend/v0.1.0/examples/workflows/" in text
+    assert "OPENAI_BASE_URL" in text

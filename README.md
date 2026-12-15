@@ -45,17 +45,20 @@ need a human. Under each change are the call sites it affects, as `file:line:col
 style. `scan` makes no edits. Without a model it also prints
 `note: LLM analysis off: no model chosen`: the deterministic analysis above needs none.
 
-Before the 0.1.0 release is on PyPI, use a clone of this repository instead: from your
-repository, run
-`uv run --project /path/to/apimend apimend scan . --manifest github/github-2026-03-10`.
-
 ## Get draft PRs (about 10 minutes)
 
 The GitHub Action runs apimend on a schedule and opens a draft PR for each API release your
 code needs to adopt.
 
 1. Copy [`examples/workflows/apimend.yml`](examples/workflows/apimend.yml) to
-   `.github/workflows/` in your repository, and edit it:
+   `.github/workflows/` in your repository, and edit it. From your repository's root:
+
+   ```bash
+   mkdir -p .github/workflows
+   curl -fsSL -o .github/workflows/apimend.yml \
+     https://raw.githubusercontent.com/manohosnyy/apimend/v0.1.0/examples/workflows/apimend.yml
+   ```
+
    - Set `manifest:` in both jobs to a bundled id (from `apimend registry list`) or a manifest
      file in your repository.
    - Delete the `spec` and `to-spec` lines unless your manifest doesn't pin its specs (bundled
@@ -66,7 +69,8 @@ code needs to adopt.
 2. `assisted` changes need a model. Add its key as a repository secret and pass it through the
    `prepare` step's `model-env` input, never the step's `env:` (see the commented lines in the
    example), and name the model in `.apimend.yml` (below). Use a dedicated key with a spend
-   cap.
+   cap. For an OpenAI-compatible endpoint, also pass `OPENAI_BASE_URL` and use an
+   `openai-chat:<model>` name ([docs/guide.md](docs/guide.md#models)).
 3. Turn on *Settings → Actions → General → Allow GitHub Actions to create and approve pull
    requests*.
 4. Run the workflow from the Actions tab (or wait for the daily schedule).
@@ -76,8 +80,8 @@ copy [`examples/workflows/apimend-respond.yml`](examples/workflows/apimend-respo
 the same edits, and the same `model-env` on its `respond` step) and comment
 `/apimend fix <instruction>` on the PR: apimend pushes one verified revision and replies.
 
-The examples pin `manohosnyy/apimend@v0.1.0`, which resolves once that release is published;
-until then pin a commit SHA. Every command, input and option is in
+The examples pin `manohosnyy/apimend@v0.1.0`; for the strictest setup, pin that release's
+commit SHA instead. Every command, input and option is in
 [docs/guide.md](docs/guide.md).
 
 ## How verification works
