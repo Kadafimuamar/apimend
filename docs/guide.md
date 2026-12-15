@@ -20,6 +20,7 @@ the security model, [SECURITY.md](../SECURITY.md).
 
 | Command | What it does |
 |---|---|
+| `apimend demo` | Fixes a bundled demo shop for an AcmePay release, with no model or key, and shows the verified diff. Needs the `demo` extra (pytest and respx). `--dir` picks where the shop goes (default: a temp dir). |
 | `apimend scan <repo>` | Lists the call sites a manifest's changes affect. Makes no edits. |
 | `apimend fix <repo> --local` | Rewrites the affected call sites, verifies them and commits a local branch only if verification passes. |
 | `apimend run <repo>` | The same in GitHub mode, in one process: opens a draft PR, an issue, or only a job summary. |

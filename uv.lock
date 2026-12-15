@@ -82,6 +82,10 @@ dependencies = [
 anthropic = [
     { name = "pydantic-ai-slim", extra = ["anthropic"] },
 ]
+demo = [
+    { name = "pytest" },
+    { name = "respx" },
+]
 google = [
     { name = "pydantic-ai-slim", extra = ["google"] },
 ]
@@ -116,11 +120,13 @@ requires-dist = [
     { name = "pydantic-ai-slim", extras = ["google"], marker = "extra == 'google'", specifier = ">=1.0" },
     { name = "pydantic-ai-slim", extras = ["groq"], marker = "extra == 'groq'", specifier = ">=1.0" },
     { name = "pydantic-ai-slim", extras = ["openai"], marker = "extra == 'openai'", specifier = ">=1.0" },
+    { name = "pytest", marker = "extra == 'demo'", specifier = ">=8.0" },
     { name = "pyyaml", specifier = ">=6.0.4" },
+    { name = "respx", marker = "extra == 'demo'", specifier = ">=0.21" },
     { name = "structlog", specifier = ">=24.1" },
     { name = "typer", specifier = ">=0.12" },
 ]
-provides-extras = ["openai", "anthropic", "google", "groq"]
+provides-extras = ["openai", "anthropic", "google", "groq", "demo"]
 
 [package.metadata.requires-dev]
 dev = [

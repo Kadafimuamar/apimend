@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from datetime import date
@@ -27,6 +28,7 @@ from apimend.log import configure_logging
 from apimend.memory.local_store import LocalStore
 from apimend.models import LearnedRule, RunState, WritePlan
 from apimend.models.write_plan import RespondPlan, parse_plan
+from apimend.orchestrator import demo as demo_run
 from apimend.orchestrator.drafting import (
     draft_path,
     draft_release,
@@ -542,6 +544,76 @@ def fix(
             typer.echo(_cost_line(stages.budget))
         if code:
             raise typer.Exit(code=code)
+
+
+def _diff_lines(diff: str) -> list[str]:
+    """A unified diff as file names and its changed lines, indentation dropped."""
+    lines: list[str] = []
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            lines.append(line[4:].removeprefix("b/"))
+        elif line.startswith(("---", "@@", "diff ", "index ")):
+            continue
+        elif line.startswith(("-", "+")):
+            sign = typer.style(line[0], fg="red" if line[0] == "-" else "green")
+            lines.append(f"  {sign} {line[1:].strip()}")
+    return lines
+
+
+@app.command()
+def demo(
+    directory: Annotated[
+        Path | None,
+        typer.Option(
+            "--dir", help="Where to put the demo shop (absent or empty; default: a temp dir)."
+        ),
+    ] = None,
+) -> None:
+    """Fix a bundled demo shop for an API change, with no model and no API key.
+
+    Copies a small app that calls AcmePay (a fictional payments API) into a new git
+    repository, rewrites its calls for AcmePay 2026-11-01, runs its tests and checks every
+    request against the new OpenAPI spec, then commits a branch.
+    """
+    with _user_errors():
+        missing = demo_run.missing_tools()
+        if missing:
+            raise ConfigError(
+                f"the demo runs the shop's tests, which need {' and '.join(missing)}: "
+                "install apimend with its demo extra, e.g. "
+                "`uvx --from 'apimend[demo]' apimend demo`"
+            )
+        dest = directory or Path(tempfile.mkdtemp(prefix="apimend-demo-"))
+        result = asyncio.run(demo_run.run_demo(dest))
+        report = dest / "apimend-report.md"
+        try:
+            report.write_text(render_report(result.fix), encoding="utf-8")
+        except OSError as exc:
+            raise ConfigError(f"cannot write report {report}: {exc}") from exc
+        line, code = _fix_summary(result.fix, report)
+        state = result.fix.state
+        if code or state.patch is None:
+            typer.echo(line)
+            raise typer.Exit(code=code or 1)
+        applied = sum(o.status == "applied" for o in state.patch.outcomes)
+        mark = typer.style("✓", fg="green", bold=True)
+        typer.echo(
+            f"{mark} Verified: {_plural(applied, 'call site')} rewritten in "
+            f"{_plural(len(state.patch.files), 'file')}, no model, no API key."
+        )
+        for change in result.changes:
+            typer.echo(f"  AcmePay {result.fix.to_version}: {change.summary}")
+        typer.echo("")
+        for diff_line in _diff_lines(state.patch.diff):
+            typer.echo(diff_line)
+        typer.echo("")
+        typer.echo(
+            "The shop's tests pass, and every request they send matches the "
+            f"{result.fix.to_version} spec."
+        )
+        typer.echo(f"Branch {result.fix.branch} in {result.shop}")
+        typer.echo(f"Report: {report}")
+        typer.echo("Your code: apimend scan . --manifest <id>  (ids: apimend registry list)")
 
 
 def _local_learned_rules(repo: Path, settings: ApimendConfig) -> list[LearnedRule]:

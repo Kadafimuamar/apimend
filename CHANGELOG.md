@@ -8,6 +8,9 @@ All notable changes to apimend are documented here. The format follows
 
 ### Added
 
+- `apimend demo`: fixes a bundled demo shop for an API change, end to end, with no model and
+  no API key, and shows the verified diff. Install with the `demo` extra:
+  `uvx --from 'apimend[demo]' apimend demo`.
 - `docs/models.md`: the models that have passed each role's evals, and a tested free setup.
 - The keyless scan finds API URLs held in variables: a local variable assigned once, a module constant, or a module constant inside an f-string (`f"{API_BASE}/v1/charges"`). Ambiguous names are still left to the LLM Analyst.
 
