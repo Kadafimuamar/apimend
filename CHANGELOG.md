@@ -17,6 +17,7 @@ All notable changes to apimend are documented here. The format follows
 ### Changed
 
 - The scan no longer reports a call for a removed, retyped or narrowed request-body field when the call certainly doesn't send that field (for example, code that already sends `assignees` is not flagged for GitHub's removed `assignee`). Calls whose body it can't read are still reported.
+- A request-body field that becomes required no longer flags calls that certainly escape it: for a nested field (Stripe's `billing_cycle_anchor.type`), calls that don't send the parent; for a top-level field, calls that already send it.
 
 ### Fixed
 

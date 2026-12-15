@@ -346,3 +346,27 @@ def test_other_kinds_reach_every_call_of_the_operation(tmp_path: Path) -> None:
     code = f'    requests.post({CHARGES}, json={{"amount": 1}})\n'
     assert _sites(tmp_path, code, kind="new-required-request-property") == [4]
     assert _sites(tmp_path, code, location="request.query") == [4]
+
+
+def test_a_nested_required_field_reaches_only_calls_that_may_send_its_parent(
+    tmp_path: Path,
+) -> None:
+    # `source.type` becomes required: it matters only to calls that send `source`.
+    code = (
+        f'    requests.post({CHARGES}, json={{"source": {{"id": "tok"}}}})\n'  # 4: sends it
+        f'    requests.post({CHARGES}, json={{"amount": 1}})\n'  # 5: certainly not
+        f"    requests.post({CHARGES}, json=extra)\n"  # 6: unknown
+        "    acmepay.Charge.create(amount=1)\n"  # 7: certainly not
+    )
+    for kind in ("new-required-request-property", "request-property-became-required"):
+        assert _sites(tmp_path, code, kind=kind, pointer="/source/type") == [4, 6], kind
+
+
+def test_a_new_required_field_reaches_only_calls_that_may_lack_it(tmp_path: Path) -> None:
+    code = (
+        f'    requests.post({CHARGES}, json={{"source": "tok"}})\n'  # 4: already sends it
+        f'    requests.post({CHARGES}, json={{"amount": 1}})\n'  # 5: lacks it
+        f"    requests.post({CHARGES}, json=extra)\n"  # 6: unknown
+        '    acmepay.Charge.create(source="tok")\n'  # 7: already sends it
+    )
+    assert _sites(tmp_path, code, kind="new-required-request-property") == [5, 6]
