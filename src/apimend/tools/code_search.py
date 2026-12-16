@@ -18,7 +18,7 @@ from ast_grep_py import SgNode, SgRoot
 from pydantic import BaseModel, ConfigDict
 
 from apimend.log import get_logger
-from apimend.tools.body_keys import CallStyle, body_keys
+from apimend.tools.body_keys import CallStyle, Fields, body_keys
 from apimend.tools.url_values import url_values
 
 _log = get_logger("apimend.tools.code_search")
@@ -58,8 +58,10 @@ class HttpCall(BaseModel):
     # itself: a variable bound once, or module string constants inlined (`url_values`).
     url_value: str | None = None
     # The top-level request-body fields the call certainly sends, sorted; None when the
-    # source doesn't show them for sure (`body_keys`). `()` is a call with no body.
+    # source doesn't show them all (`body_keys`). `()` is a call with no body.
     body_keys: tuple[str, ...] | None = None
+    # Fields it may also send (`d["key"] = ...` on its body dict), sorted.
+    optional_keys: tuple[str, ...] = ()
 
 
 class SdkCall(BaseModel):
@@ -71,8 +73,10 @@ class SdkCall(BaseModel):
     line: int  # 1-based
     column: int  # 1-based, start of the call expression
     symbol: str  # the matched symbol, e.g. "acmepay.Charge.create"
-    # Its keyword argument names, sorted; None with `*` or `**` (`body_keys`).
+    # Its keyword argument names and the keys of a `**` local dict, sorted; None with `*`
+    # or another `**` (`body_keys`). `optional_keys`: as on `HttpCall`.
     body_keys: tuple[str, ...] | None = None
+    optional_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -186,13 +190,13 @@ def find_sdk_calls_in_source(source: str, file: str, symbols: Sequence[str]) -> 
     if not calls:
         return calls
     found = body_keys(source, [(c.line, c.column, "sdk") for c in calls])
-    return [
-        c.model_copy(update={"body_keys": _sorted(k)}) for c, k in zip(calls, found, strict=True)
-    ]
+    return [c.model_copy(update=_keys(k)) for c, k in zip(calls, found, strict=True)]
 
 
-def _sorted(keys: frozenset[str] | None) -> tuple[str, ...] | None:
-    return None if keys is None else tuple(sorted(keys))
+def _keys(fields: Fields | None) -> dict[str, tuple[str, ...] | None]:
+    if fields is None:
+        return {"body_keys": None, "optional_keys": ()}
+    return {"body_keys": tuple(sorted(fields.sure)), "optional_keys": tuple(sorted(fields.maybe))}
 
 
 def import_aliases(source: str) -> dict[str, str]:
@@ -279,7 +283,7 @@ def find_http_calls_in_source(source: str, file: str) -> list[HttpCall]:
     values = url_values(source, [(c.line, c.url_source) for c in calls])
     found = body_keys(source, [(c.line, c.column, s) for c, s in zip(calls, styles, strict=True)])
     return [
-        c.model_copy(update={"url_value": value, "body_keys": _sorted(keys)})
+        c.model_copy(update={"url_value": value, **_keys(keys)})
         for c, value, keys in zip(calls, values, found, strict=True)
     ]
 

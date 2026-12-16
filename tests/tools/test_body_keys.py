@@ -40,9 +40,11 @@ def test_form_keys_count_by_their_top_level_name() -> None:
 
 
 def test_unknown_bodies_stay_unknown() -> None:
-    mutated = '    issue = {"title": "t"}\n    issue["assignee"] = login\n'
+    deleted = '    issue = {"title": "t"}\n    del issue["title"]\n'
+    computed = '    issue = {"title": "t"}\n    issue[login] = 1\n'
     rebound = '    issue = {"title": "t"}\n    issue = extra\n'
-    assert keys(f"requests.post({URL}, json=issue)", before=mutated) is None
+    assert keys(f"requests.post({URL}, json=issue)", before=deleted) is None
+    assert keys(f"requests.post({URL}, json=issue)", before=computed) is None
     assert keys(f"requests.post({URL}, json=issue)", before=rebound) is None
     assert keys(f"requests.post({URL}, json=extra)") is None
     assert keys(f"requests.post({URL}, json=build())") is None
@@ -90,7 +92,7 @@ def test_sdk_keyword_arguments() -> None:
 def test_many_calls_on_one_long_line_take_linear_time() -> None:
     import time
 
-    from apimend.tools.body_keys import body_keys
+    from apimend.tools.body_keys import Fields, body_keys
     from apimend.tools.code_search import MAX_SOURCE_BYTES
 
     line = "; ".join(f'requests.post(u, json={{"k{i}": 1}})' for i in range(30000))
@@ -108,5 +110,57 @@ def test_many_calls_on_one_long_line_take_linear_time() -> None:
     elapsed = time.perf_counter() - start
 
     assert len(found) == 30000
-    assert found[-1] == frozenset({"k29999"})
+    assert found[-1] == Fields(frozenset({"k29999"}))
     assert elapsed < 10, elapsed
+
+
+def both(body: str, *, before: str = "") -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
+    source = f"import json\nimport requests\ndef create(login, extra):\n{before}    {body}\n"
+    [call] = find_http_calls_in_source(source, "app.py")
+    return call.body_keys, call.optional_keys
+
+
+def test_keys_set_by_subscript_may_be_sent() -> None:
+    before = (
+        '    issue = {"title": "t"}\n'
+        "    if login:\n"
+        '        issue["assignee"] = login\n'
+        '    issue["title"] = "again"\n'
+    )
+    assert both(f"requests.post({URL}, json=issue)", before=before) == (
+        ("title",),
+        ("assignee",),
+    )
+
+
+def test_a_literal_body_has_no_optional_keys() -> None:
+    assert both(f'requests.post({URL}, json={{"title": "t"}})') == (("title",), ())
+
+
+def test_sdk_double_star_of_a_local_dict() -> None:
+    source = (
+        "import stripe\n"
+        "def pay(amount, description):\n"
+        '    data = {"amount": amount, "currency": "eur"}\n'
+        "    if description:\n"
+        '        data["description"] = description\n'
+        "    stripe.PaymentIntent.create(**data, metadata_={})\n"
+    )
+    [call] = find_sdk_calls_in_source(source, "app.py", ["stripe.PaymentIntent.create"])
+    assert (call.body_keys, call.optional_keys) == (
+        ("amount", "currency", "metadata"),
+        ("description",),
+    )
+
+
+def test_sdk_double_star_of_anything_else_stays_unknown() -> None:
+    source = (
+        "import stripe\n"
+        "def pay(params):\n"
+        "    data = {}\n"
+        "    data.update(params)\n"
+        "    stripe.PaymentIntent.create(**data)\n"
+        "    stripe.PaymentIntent.create(**params)\n"
+    )
+    calls = find_sdk_calls_in_source(source, "app.py", ["stripe.PaymentIntent.create"])
+    assert [c.body_keys for c in calls] == [None, None]

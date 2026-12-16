@@ -370,3 +370,24 @@ def test_a_new_required_field_reaches_only_calls_that_may_lack_it(tmp_path: Path
         '    acmepay.Charge.create(source="tok")\n'  # 7: already sends it
     )
     assert _sites(tmp_path, code, kind="new-required-request-property") == [5, 6]
+
+
+def test_a_body_dict_built_up_by_key_counts_its_added_keys_as_maybe_sent(tmp_path: Path) -> None:
+    # TimeTracker: `data = {...}; if x: data["k"] = ...; stripe.PaymentIntent.create(**data)`.
+    code = (
+        '    with_source = {"amount": 1}\n'
+        "    if extra:\n"
+        '        with_source["source"] = extra\n'
+        f"    requests.post({CHARGES}, json=with_source)\n"  # 7: may send it
+        '    without = {"amount": 1}\n'
+        "    if extra:\n"
+        '        without["description"] = extra\n'
+        "    acmepay.Charge.create(**without)\n"  # 11: certainly not
+    )
+    assert _sites(tmp_path, code) == [7]
+    # Becomes required at the top level: a call that only may send it may lack it.
+    assert _sites(tmp_path, code, kind="new-required-request-property") == [7, 11]
+    # Nested in `source`: only a call that may send `source`.
+    assert _sites(tmp_path, code, kind="new-required-request-property", pointer="/source/type") == [
+        7
+    ]
