@@ -66,7 +66,7 @@ jobs:
           enable-cache: false
       - name: Install the repo's own environment (its tests run during verification)
         run: uv sync --locked
-      - uses: manohosnyy/apimend@v0.1.0
+      - uses: manohosnyy/apimend@v0.2.0
         with:
           command: respond
           manifest: apimend/acmepay-2026-11-01.yaml
@@ -90,7 +90,7 @@ jobs:
     steps:
       # Give publish the same manifest as respond (and the same working-directory if you
       # set one).
-      - uses: manohosnyy/apimend@v0.1.0
+      - uses: manohosnyy/apimend@v0.2.0
         with:
           command: publish
           manifest: apimend/acmepay-2026-11-01.yaml

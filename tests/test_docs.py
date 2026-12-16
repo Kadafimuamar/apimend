@@ -4,6 +4,7 @@ must match the code). Wording and accuracy beyond these are for review."""
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 from typing import Any, cast
 
@@ -266,7 +267,9 @@ def test_readme_draft_pr_steps_say_how_to_get_the_workflow_and_other_endpoints()
     # Found timing the README path on a fresh repo: how to fetch the example at the release
     # tag, and that an OpenAI-compatible endpoint also needs OPENAI_BASE_URL.
     text = _prose(README)
-    assert "raw.githubusercontent.com/manohosnyy/apimend/v0.1.0/examples/workflows/" in text
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    tag = f"v{pyproject['project']['version']}"
+    assert f"raw.githubusercontent.com/manohosnyy/apimend/{tag}/examples/workflows/" in text
     assert "OPENAI_BASE_URL" in text
 
 
