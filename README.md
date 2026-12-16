@@ -8,6 +8,19 @@ pull requests.
 > Early release (0.x). Python repositories that call Stripe, GitHub or OpenAI through
 > `requests`, `httpx` or the official SDKs.
 
+## See it work (10 seconds)
+
+No model, no API key (apimend 0.2.0 and later):
+
+```bash
+uvx --from 'apimend[demo]' apimend demo
+```
+
+It copies a small shop that calls AcmePay (a fictional payments API) into a temporary git
+repository, rewrites its calls for a release that renamed `source` to `payment_method`, runs
+the shop's tests while checking every request against the new OpenAPI spec, and commits the fix
+to a branch.
+
 ## The problem
 
 APIs change under your code. A field is renamed, a parameter becomes required, an endpoint
@@ -21,21 +34,6 @@ affects, fixes them, checks the fix against the new API contract, and opens a pu
 the evidence. It never merges. A manifest reviewed by contributors (`community`) can go as far
 as your settings allow; an unreviewed `generated` draft never gets more than a draft PR or an
 issue.
-
-## See it work (10 seconds)
-
-One command fixes a small demo shop for an API change, end to end, with no model and no API
-key (apimend 0.2.0 and later):
-
-```bash
-uvx --from 'apimend[demo]' apimend demo
-```
-
-It copies a shop that calls AcmePay (a fictional payments API) into a temporary git
-repository, rewrites its calls for an AcmePay release that renamed `source` to
-`payment_method`, runs the shop's tests while checking every request against the new OpenAPI
-spec, and commits the fix to a branch. The `demo` extra adds the shop's test tools (pytest and
-respx).
 
 ## Quickstart (60 seconds)
 
@@ -103,12 +101,17 @@ commit SHA instead. Every command, input and option is in
 
 ## What needs a model
 
-Many API changes are fixed without any model or API key. A change is fixed by a deterministic
+Many API changes can be fixed without any model or API key. A change is fixed by a deterministic
 rewrite when its manifest marks it `auto` and every step is one of these transforms:
 `rename_field`, `replace_operation`, `bump_version`, `change_default`, `change_enum`,
 `remove_field`, `move_field`, `change_auth_header` and `rename_symbol`, plus
 `payload_shape_change` in webhook handlers. Even then, a call site the rewrite can't prove safe
 is left alone.
+
+Of the bundled manifests, only the AcmePay sample `acmepay/acmepay-2026-11-01` (the one
+`apimend demo` uses) is fixed without a model: every bundled Stripe, GitHub and OpenAI change
+is `assisted` and needs a model, except some OpenAI changes that are `report_only` and become an
+issue for a human.
 
 Everything else needs a model:
 
