@@ -20,6 +20,7 @@ from apimend.agents.verifier import (
     transform_violations,
 )
 from apimend.agents.watcher import StaticWatcher
+from apimend.config import RepoTests
 from apimend.models import (
     AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
@@ -952,3 +953,53 @@ def test_only_the_http_site_of_a_mixed_run_is_unreached(tmp_path: Path) -> None:
     unreached = StaticVerifier._unreached([], patch, tmp_path, plans=[sdk, http])  # pyright: ignore[reportPrivateUsage]
 
     assert unreached == ["refund.py:2:1"]
+
+
+def test_verifier_runs_the_configured_tests_and_names_them(
+    sample_git_repo: Path, sample_python: Path
+) -> None:
+    state = asyncio.run(_fixed_state(sample_git_repo))
+    assert state.patch is not None
+    tests = RepoTests(paths=["tests"], args=["-x"], timeout=120)
+    verifier = StaticVerifier(_new_spec(), python=sample_python, tests=tests)
+
+    report = asyncio.run(verifier.verify(state.patch, state))
+
+    check = report.check("tests")
+    assert check is not None
+    assert check.status == "passed"
+    assert check.summary.endswith(" passed (selected: tests; args: -x)")
+
+
+def test_verifier_says_nothing_about_selection_by_default(
+    sample_git_repo: Path, sample_python: Path
+) -> None:
+    state = asyncio.run(_fixed_state(sample_git_repo))
+
+    check = _verify(state, sample_python).check("tests")
+
+    assert check is not None
+    assert "selected" not in check.summary
+
+
+def test_verifier_uses_the_configured_timeout(
+    sample_git_repo: Path, sample_python: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[float] = []
+
+    async def fake_record(*_a: object, timeout: float, **_k: object) -> object:
+        seen.append(timeout)
+        raise _Stop
+
+    monkeypatch.setattr("apimend.agents.verifier.record_test_run", fake_record)
+    state = asyncio.run(_fixed_state(sample_git_repo))
+    assert state.patch is not None
+    verifier = StaticVerifier(_new_spec(), python=sample_python, tests=RepoTests(timeout=900))
+
+    with pytest.raises(_Stop):
+        asyncio.run(verifier.verify(state.patch, state))
+    assert seen == [900]
+
+
+class _Stop(Exception):
+    pass

@@ -26,6 +26,7 @@ from apimend.agents.repo_tools import (
     repo_data,
     sanitize,
 )
+from apimend.config import RepoTests
 from apimend.errors import AgentError, ToolError
 from apimend.log import get_logger
 from apimend.models import (
@@ -55,7 +56,7 @@ from apimend.models import (
     VerificationReport,
     WebhookRef,
 )
-from apimend.tools.checks import TEST_TIMEOUT, run_lint, run_typecheck
+from apimend.tools.checks import run_lint, run_typecheck
 from apimend.tools.code_search import find_sdk_calls
 from apimend.tools.contract_check import (
     RecordedRequest,
@@ -277,13 +278,22 @@ def transform_violations(
     return found
 
 
+def _with_selection(tests: CheckResult, config: RepoTests) -> CheckResult:
+    """Name a configured test selection in the `tests` summary, so a reviewer sees what ran."""
+    parts = [f"selected: {' '.join(config.paths)}"] if config.paths else []
+    parts += [f"args: {' '.join(config.args)}"] if config.args else []
+    if not parts:
+        return tests
+    return tests.model_copy(update={"summary": f"{tests.summary} ({'; '.join(parts)})"})
+
+
 class StaticVerifier:
     def __init__(
         self,
         to_spec: Mapping[str, Any],
         *,
         python: Path,
-        test_timeout: float = TEST_TIMEOUT,
+        tests: RepoTests | None = None,
         env: Mapping[str, str] | None = None,
         from_spec: Mapping[str, Any] | None = None,
         handler_timeout: float = HANDLER_TIMEOUT,
@@ -293,7 +303,7 @@ class StaticVerifier:
         self._from_spec = from_spec
         self._env = dict(env or {})
         self._python = python
-        self._timeout = test_timeout
+        self._tests = tests or RepoTests()
         info: object = to_spec.get("info")
         version = (
             cast(Mapping[str, object], info).get("version") if isinstance(info, Mapping) else None
@@ -315,8 +325,14 @@ class StaticVerifier:
             )
         guard = CheckResult(name="secret_guard", status="passed", summary="no secrets touched")
         tests, recordings, record_errors = await record_test_run(
-            self._python, root, timeout=self._timeout, env=self._env
+            self._python,
+            root,
+            timeout=self._tests.timeout,
+            env=self._env,
+            args=self._tests.args,
+            paths=self._tests.paths,
         )
+        tests = _with_selection(tests, self._tests)
         result = validate_requests(recordings, self._spec)
         violations = [
             *result.violations,

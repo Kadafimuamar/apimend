@@ -223,11 +223,11 @@ def test_security_limits_are_categories() -> None:
 
 
 def test_guide_config_block_names_every_key() -> None:
-    from apimend.config import ApimendConfig, Budget, Conventions
+    from apimend.config import ApimendConfig, Budget, Conventions, RepoTests
 
     text = GUIDE.read_text(encoding="utf-8")
     section = text[text.index("## Configuration (`.apimend.yml`)") :]
-    for model in (ApimendConfig, Budget, Conventions):
+    for model in (ApimendConfig, Budget, Conventions, RepoTests):
         for key in model.model_fields:
             assert f"{key}:" in section, key
 

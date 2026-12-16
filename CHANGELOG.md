@@ -13,6 +13,7 @@ All notable changes to apimend are documented here. The format follows
   `uvx --from 'apimend[demo]' apimend demo`.
 - `docs/models.md`: the models that have passed each role's evals, and a tested free setup.
 - The keyless scan finds API URLs held in variables: a local variable assigned once, a module constant, or a module constant inside an f-string (`f"{API_BASE}/v1/charges"`). Ambiguous names are still left to the LLM Analyst.
+- `tests:` in `.apimend.yml` chooses which tests the Verifier runs (`paths`, extra pytest `args` such as `-n auto`) and its time limit (`timeout`, up to an hour). The report names the selection.
 
 ### Changed
 
