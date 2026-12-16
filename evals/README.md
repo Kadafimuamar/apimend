@@ -75,12 +75,12 @@ uv run python -m evals.run --suite fix --model test     # offline harness check 
 uv run python -m evals.run --suite fix --model <m> --case refund-desk
 ```
 
-Any OpenAI-compatible endpoint works through `openai-chat:<model>`, with its URL and key in a separate env file so they never redirect real OpenAI calls. The S5 target was measured this way on NVIDIA's free endpoint:
+Any OpenAI-compatible endpoint works through `openai-chat:<model>`, with its URL and key in a separate env file so they never redirect real OpenAI calls. The fix-suite targets have been measured this way on NVIDIA's free endpoint since S5:
 
 ```bash
 # ~/.config/apimend/eval-nvidia.env:  OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1  OPENAI_API_KEY=nvapi-...
 set -a; . ~/.config/apimend/eval-nvidia.env; set +a
-uv run python -m evals.run --suite fix --model openai-chat:mistralai/mistral-large-4-1t-a52b --reports /tmp/fix-reports
+uv run python -m evals.run --suite fix --model openai-chat:nvidia/nemotron-3-ultra-550b-a55b --reports /tmp/fix-reports
 ```
 
 A fix case uses about 75–80K tokens, so Groq's free tier (200K tokens per model per day) finishes only two or three cases a day. Cases are independent: running each with `--case` in parallel cuts the wall time to one case's.
