@@ -6,6 +6,8 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
 ### Added
 
 - `apimend demo`: fixes a bundled demo shop for an API change, end to end, with no model and
@@ -23,11 +25,13 @@ All notable changes to apimend are documented here. The format follows
 - A request-body field that becomes required no longer flags calls that certainly escape it: for a nested field (Stripe's `billing_cycle_anchor.type`), calls that don't send the parent; for a top-level field, calls that already send it.
 - The scan reads a body dict that the code builds up by key (`data["description"] = ...`), also when it is passed to an SDK call as `**data`: a call no longer gets flagged for a removed field it can never send.
 - The lint and type checks fail a fix only on problems it added: problems already in the changed files, or in the modules they import, no longer make every fix "Not verified".
+- The Fixer no longer adds a field the call didn't send, unless the API change makes that field required: a fix changes only what the change needs.
 - A fixed SDK call that the repo's tests mock (so no request is ever sent) is checked from its source: once it no longer sends a removed field, or always sends a newly required one, it passes the contract check, and the report says how many calls were checked this way.
 
 ### Fixed
 
 - `docs/models.md` recommends `openai-chat:nvidia/nemotron-3-ultra-550b-a55b` for the Planner, Fixer and Critic: NVIDIA retired Mistral Large 4, which the tested setup used before, and Nemotron Ultra passed the full fix suite (17/18 expected fixes verified, 0 bad PRs).
+- `apimend demo` runs on a machine with no git identity configured (`user.name`, `user.email`): it commits as apimend.
 - The Stripe `2026-09-30.endive` manifest names each change's stripe-python call (`sdk_symbols`), so the scan finds code that calls Stripe through the SDK, such as `stripe.checkout.Session.create(payment_method_types=...)`. Before, it found only raw HTTP calls.
 - A failing test is named in the report again when the repo's pytest config forces colored output (`addopts = --color=yes`): the Verifier runs pytest with `--color=no`.
 
@@ -54,4 +58,6 @@ First public release.
 
 - Breaking: the Action moved from `action/` to the repository root (`uses: manohosnyy/apimend@...`). Existing SHA pins to `.../action@<sha>` keep working, but `uses: manohosnyy/apimend/action@main` no longer resolves.
 
+[Unreleased]: https://github.com/manohosnyy/apimend/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/manohosnyy/apimend/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/manohosnyy/apimend/releases/tag/v0.1.0
