@@ -198,3 +198,82 @@ def test_find_python_makes_a_relative_interpreter_absolute_without_resolving_sym
 
     assert found == venv_bin / "python"
     assert found.is_absolute()
+
+
+FAKE_MYPY = """\
+import os, sys
+
+files = sys.argv[sys.argv.index("--") + 1 :]
+lines = ["other.py:3: error: an old problem elsewhere  [misc]"]
+for name in files:
+    for number, text in enumerate(open(name), 1):
+        if "BAD" in text:
+            where = os.path.join(os.getcwd(), name)
+            lines.append(f"{where}:{number}: error: {text.strip()} is bad  [misc]")
+print("\\n".join(lines))
+print(f"Found {len(lines)} errors in 2 files")
+sys.exit(1)
+"""
+
+
+def test_lint_passes_when_its_problems_were_already_there(tmp_path: Path) -> None:
+    base = _write(tmp_path / "base", {"ruff.toml": "", "app.py": "import os\n"})
+    repo = _write(tmp_path / "repo", {"ruff.toml": "", "app.py": "X = 1\nimport os\n"})
+
+    result = asyncio.run(run_lint(PY, repo, ["app.py"], base_dir=base))
+
+    assert (result.status, result.summary) == ("passed", "ruff: no new problems (1 already there)")
+
+
+def test_lint_reports_only_the_problems_the_change_added(tmp_path: Path) -> None:
+    base = _write(tmp_path / "base", {"ruff.toml": "", "app.py": "import os\n"})
+    repo = _write(tmp_path / "repo", {"ruff.toml": "", "app.py": "import os\nimport sys\n"})
+
+    result = asyncio.run(run_lint(PY, repo, ["app.py"], base_dir=base))
+
+    assert (result.status, result.summary) == ("failed", "ruff reported 1 new problem")
+    [detail] = result.details
+    assert "app.py:2:8: F401" in detail
+    assert "sys" in detail
+
+
+def test_typecheck_ignores_problems_already_there_wherever_they_are(tmp_path: Path) -> None:
+    files = {"mypy.ini": "[mypy]\n", "mypy.py": FAKE_MYPY}
+    base = _write(tmp_path / "base", {**files, "app.py": "X = 1  # BAD\n"})
+    repo = _write(tmp_path / "repo", {**files, "app.py": "Y = 2\nX = 1  # BAD\n"})
+
+    result = asyncio.run(run_typecheck(PY, repo, ["app.py"], base_dir=base))
+
+    assert (result.status, result.summary) == ("passed", "mypy: no new problems (2 already there)")
+
+
+def test_typecheck_reports_a_new_problem_with_its_place_after_the_change(tmp_path: Path) -> None:
+    files = {"mypy.ini": "[mypy]\n", "mypy.py": FAKE_MYPY}
+    base = _write(tmp_path / "base", {**files, "app.py": "X = 1\n"})
+    repo = _write(tmp_path / "repo", {**files, "app.py": "X = 1\nY = 2  # BAD\n"})
+
+    result = asyncio.run(run_typecheck(PY, repo, ["app.py"], base_dir=base))
+
+    assert (result.status, result.summary) == ("failed", "mypy reported 1 new problem")
+    assert result.details == [f"{repo}/app.py:2: error: Y = 2  # BAD is bad  [misc]"]
+
+
+def test_a_new_file_has_no_base_so_all_its_problems_are_new(tmp_path: Path) -> None:
+    files = {"mypy.ini": "[mypy]\n", "mypy.py": FAKE_MYPY}
+    base = _write(tmp_path / "base", files)
+    repo = _write(tmp_path / "repo", {**files, "new.py": "Z = 3  # BAD\n"})
+
+    result = asyncio.run(run_typecheck(PY, repo, ["new.py"], base_dir=base))
+
+    assert (result.status, result.summary) == ("failed", "mypy reported 2 new problems")
+
+
+def test_output_it_cannot_read_stays_a_failure(tmp_path: Path) -> None:
+    crash = "import sys\nprint('mypy: internal error')\nsys.exit(2)\n"
+    files = {"mypy.ini": "[mypy]\n", "mypy.py": crash, "app.py": "X = 1\n"}
+    base, repo = _write(tmp_path / "base", files), _write(tmp_path / "repo", files)
+
+    result = asyncio.run(run_typecheck(PY, repo, ["app.py"], base_dir=base))
+
+    assert (result.status, result.summary) == ("failed", "mypy reported problems")
+    assert result.details == ["mypy: internal error"]

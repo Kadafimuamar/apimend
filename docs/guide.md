@@ -325,7 +325,14 @@ conventions:            # shown to the Planner and Fixer
   notes:                # anything else they should follow
     - Keep request helpers in api/client.py.
   learn: true           # learn team rules from closed PRs' reasons
+tests:                  # how the Verifier runs your tests (default: the whole suite)
+  paths: [tests/test_payments.py]   # files, directories or node ids inside the repo
+  args: ["-n", "auto"]              # extra pytest arguments (here pytest-xdist)
+  timeout: 600                      # seconds, 60 to 3600
 ```
 
-Unknown keys are refused. The routing decision is the most conservative of the change's
+Unknown keys are refused. With `tests.paths` or `tests.args` set, the report's `tests` line names
+them, so a reviewer can see what ran. A narrow selection can't pass an HTTP fix on its own: a
+rewritten call site that no test request came from fails the contract check. Mocked SDK calls
+have no such check, so pick tests that exercise the code you expect apimend to change. The routing decision is the most conservative of the change's
 `fixability`, the manifest's trust tier, the verification result and `autonomy`.

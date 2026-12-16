@@ -24,6 +24,10 @@ conventions:
   test_style: pytest
   notes:
     - "Money amounts are Decimal, never float."
+tests:
+  paths: [tests/test_payments.py]
+  args: ["-n", "auto"]
+  timeout: 1200
 """
 
 
@@ -41,6 +45,9 @@ def test_design_doc_example_config_loads(tmp_path: Path) -> None:
     assert config.models["fixer"] == "anthropic:claude-opus-5-5"
     assert config.budget.max_repair_rounds == 3
     assert config.conventions.notes == ["Money amounts are Decimal, never float."]
+    assert config.tests.paths == ["tests/test_payments.py"]
+    assert config.tests.args == ["-n", "auto"]
+    assert config.tests.timeout == 1200
 
 
 def test_missing_file_uses_defaults(tmp_path: Path) -> None:
@@ -93,3 +100,21 @@ def test_explicit_missing_config_is_an_error(tmp_path: Path) -> None:
 
 def test_conventions_learn_defaults_true() -> None:
     assert ApimendConfig().conventions.learn is True
+
+
+def test_tests_default_to_the_whole_suite_in_600_seconds() -> None:
+    tests = ApimendConfig().tests
+
+    assert (tests.paths, tests.args, tests.timeout) == ([], [], 600)
+
+
+@pytest.mark.parametrize("timeout", [59, 3601])
+def test_tests_timeout_is_bounded(tmp_path: Path, timeout: int) -> None:
+    with pytest.raises(ConfigError, match=r"tests\.timeout: "):
+        load_config(_write(tmp_path, f"tests:\n  timeout: {timeout}\n"))
+
+
+@pytest.mark.parametrize("path", ["/etc/tests", "../other/tests", "tests/../../x", "-x", ""])
+def test_tests_paths_stay_inside_the_repo(tmp_path: Path, path: str) -> None:
+    with pytest.raises(ConfigError, match=r"tests\.paths\.0: "):
+        load_config(_write(tmp_path, f"tests:\n  paths: ['{path}']\n"))

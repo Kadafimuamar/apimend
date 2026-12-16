@@ -63,7 +63,9 @@ def build_stages(
     analyst_model, planner_model = model("analyst"), model("planner")
     fixer_model, critic_model = model("fixer"), model("critic")
     liaison_model = model("liaison")
-    static = StaticVerifier(to_spec, python=python, env=test_env, from_spec=from_document)
+    static = StaticVerifier(
+        to_spec, python=python, tests=config.tests, env=test_env, from_spec=from_document
+    )
     any_model = any(
         m is not None for m in (analyst_model, planner_model, fixer_model, liaison_model)
     )

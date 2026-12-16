@@ -26,7 +26,8 @@ from apimend.agents.repo_tools import (
     repo_data,
     sanitize,
 )
-from apimend.errors import AgentError, ToolError
+from apimend.config import RepoTests
+from apimend.errors import AgentError, SandboxError, ToolError
 from apimend.log import get_logger
 from apimend.models import (
     AddOptionalHeaderSpec,
@@ -55,7 +56,7 @@ from apimend.models import (
     VerificationReport,
     WebhookRef,
 )
-from apimend.tools.checks import TEST_TIMEOUT, run_lint, run_typecheck
+from apimend.tools.checks import run_lint, run_typecheck
 from apimend.tools.code_search import find_sdk_calls
 from apimend.tools.contract_check import (
     RecordedRequest,
@@ -72,6 +73,7 @@ from apimend.tools.contract_check import (
 )
 from apimend.tools.openapi_spec import operation_excerpt, webhook_operation
 from apimend.tools.repo_files import RepoFiles
+from apimend.tools.sandbox import worktree
 from apimend.tools.secret_guard import (
     find_violations,
     find_worktree_violations,
@@ -277,13 +279,22 @@ def transform_violations(
     return found
 
 
+def _with_selection(tests: CheckResult, config: RepoTests) -> CheckResult:
+    """Name a configured test selection in the `tests` summary, so a reviewer sees what ran."""
+    parts = [f"selected: {' '.join(config.paths)}"] if config.paths else []
+    parts += [f"args: {' '.join(config.args)}"] if config.args else []
+    if not parts:
+        return tests
+    return tests.model_copy(update={"summary": f"{tests.summary} ({'; '.join(parts)})"})
+
+
 class StaticVerifier:
     def __init__(
         self,
         to_spec: Mapping[str, Any],
         *,
         python: Path,
-        test_timeout: float = TEST_TIMEOUT,
+        tests: RepoTests | None = None,
         env: Mapping[str, str] | None = None,
         from_spec: Mapping[str, Any] | None = None,
         handler_timeout: float = HANDLER_TIMEOUT,
@@ -293,7 +304,7 @@ class StaticVerifier:
         self._from_spec = from_spec
         self._env = dict(env or {})
         self._python = python
-        self._timeout = test_timeout
+        self._tests = tests or RepoTests()
         info: object = to_spec.get("info")
         version = (
             cast(Mapping[str, object], info).get("version") if isinstance(info, Mapping) else None
@@ -315,8 +326,14 @@ class StaticVerifier:
             )
         guard = CheckResult(name="secret_guard", status="passed", summary="no secrets touched")
         tests, recordings, record_errors = await record_test_run(
-            self._python, root, timeout=self._timeout, env=self._env
+            self._python,
+            root,
+            timeout=self._tests.timeout,
+            env=self._env,
+            args=self._tests.args,
+            paths=self._tests.paths,
         )
+        tests = _with_selection(tests, self._tests)
         result = validate_requests(recordings, self._spec)
         violations = [
             *result.violations,
@@ -338,8 +355,7 @@ class StaticVerifier:
         webhooks = [await self._webhooks(hooks, root)] if hooks else []
         stale = renamed_symbols(state.plans)
         stale_checks = [await self._stale_symbols(root, stale)] if stale else []
-        lint = await run_lint(self._python, root, patch.files)
-        types = await run_typecheck(self._python, root, patch.files)
+        lint, types = await self._style_checks(root, patch.files)
         report = VerificationReport(
             checks=[guard, tests, contract, *webhooks, *stale_checks, lint, types],
             contract_violations=violations,
@@ -347,6 +363,25 @@ class StaticVerifier:
         )
         _log.info("verifier.done", passed=report.passed, requests=result.requests_checked)
         return report
+
+    async def _style_checks(
+        self, root: Path, files: Sequence[str]
+    ) -> tuple[CheckResult, CheckResult]:
+        """Lint and types on the changed files. When one fails, it runs again on a checkout of
+        the code before the change, and fails only on problems the change added."""
+        lint = await run_lint(self._python, root, files)
+        types = await run_typecheck(self._python, root, files)
+        if "failed" not in (lint.status, types.status):
+            return lint, types
+        try:
+            async with worktree(root) as base:
+                if lint.status == "failed":
+                    lint = await run_lint(self._python, root, files, base_dir=base.repo_dir)
+                if types.status == "failed":
+                    types = await run_typecheck(self._python, root, files, base_dir=base.repo_dir)
+        except SandboxError as exc:
+            _log.warning("verifier.no_base_checkout", error=str(exc))
+        return lint, types
 
     @staticmethod
     def _unreached(

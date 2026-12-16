@@ -546,10 +546,13 @@ async def record_test_run(
     *,
     timeout: float = TEST_TIMEOUT,
     env: Mapping[str, str] | None = None,
+    args: Sequence[str] = (),
+    paths: Sequence[str] = (),
 ) -> tuple[CheckResult, list[RecordedRequest], int]:
     """Run the repo's tests with the recorder; return the `tests` check and recordings.
 
-    `env` adds variables the user chose to pass through (`--pass-env`)."""
+    `env` adds variables the user chose to pass through (`--pass-env`); `args` and `paths`
+    (the config's `tests:`) follow the recorder's own arguments."""
     with tempfile.TemporaryDirectory(prefix="apimend-contract-") as tmp:
         plugin_dir = install_recorder(Path(tmp) / "plugin")
         log = Path(tmp) / "requests.jsonl"
@@ -557,7 +560,7 @@ async def record_test_run(
             python,
             repo_dir,
             extra_pythonpath=[plugin_dir],
-            extra_args=["-p", RECORDER_MODULE],
+            extra_args=["-p", RECORDER_MODULE, *args, *paths],
             env={**(env or {}), LOG_ENV: str(log), ROOT_ENV: str(repo_dir)},
             timeout=timeout,
         )

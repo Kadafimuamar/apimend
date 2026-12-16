@@ -11,7 +11,8 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -121,7 +122,8 @@ def _mypy_in_setup_cfg(repo_dir: Path) -> bool:
 
 async def _run_module(
     name: CheckName, python: Path, repo_dir: Path, module: str, args: Sequence[str]
-) -> CheckResult:
+) -> tuple[CheckResult, list[str]]:
+    """The check's result (details capped) and its whole output."""
     try:
         result: CommandResult = await run_command(
             [str(python), "-m", module, *args],
@@ -130,19 +132,89 @@ async def _run_module(
             env={"PYTHONDONTWRITEBYTECODE": "1"},
         )
     except SandboxError as exc:
-        return CheckResult(name=name, status="error", summary=str(exc))
+        return CheckResult(name=name, status="error", summary=str(exc)), []
     if result.returncode != 0 and f"No module named {module}" in result.stderr:
-        return CheckResult(
-            name=name, status="skipped", summary=f"{module} not installed in the repo's environment"
-        )
+        skipped = f"{module} not installed in the repo's environment"
+        return CheckResult(name=name, status="skipped", summary=skipped), []
     output = (result.stdout + result.stderr).strip().splitlines()
     if result.returncode == 0:
-        return CheckResult(name=name, status="passed", summary=f"{module} passed")
-    return CheckResult(
+        return CheckResult(name=name, status="passed", summary=f"{module} passed"), output
+    failed = CheckResult(
         name=name,
         status="failed",
         summary=f"{module} reported problems",
         details=output[:_MAX_DETAILS],
+    )
+    return failed, output
+
+
+# A problem line: `file.py:12:` or `file.py:12:5:` (mypy, ruff) or `file.py:12:5 -` (pyright),
+# after the root's path is taken off. The line and column numbers are not part of its key:
+# an edit above a problem moves it.
+_PLACE = re.compile(r"(?P<file>[^\s:][^:]*\.pyi?):\d+(?::\d+)?")
+
+
+def _problem_key(line: str, root: Path) -> str | None:
+    text = line.strip()
+    for prefix in {str(root) + os.sep, str(root.resolve()) + os.sep}:
+        text = text.replace(prefix, "")
+    match = _PLACE.match(text)
+    return None if match is None else match["file"] + text[match.end() :]
+
+
+def _new_problems(
+    after: list[str], repo_dir: Path, before: list[str], base_dir: Path
+) -> list[str] | None:
+    """Lines of `after` whose problem `before` doesn't have, as often as it has it; None
+    when `after` names no problem it can read (a crash or a config error)."""
+    keyed = [(line, _problem_key(line, repo_dir)) for line in after]
+    if not any(key for _, key in keyed):
+        return None
+    known = Counter(key for line in before if (key := _problem_key(line, base_dir)))
+    new: list[str] = []
+    for line, key in keyed:
+        if key is None:
+            continue
+        if known[key]:
+            known[key] -= 1
+        else:
+            new.append(line)
+    return new
+
+
+async def _check(
+    name: CheckName,
+    python: Path,
+    repo_dir: Path,
+    module: str,
+    args: Callable[[Sequence[str]], list[str]],
+    targets: Sequence[str],
+    base_dir: Path | None,
+) -> CheckResult:
+    """Run `module`; when it fails and `base_dir` holds the code before the change, fail
+    only on problems the change added."""
+    result, output = await _run_module(name, python, repo_dir, module, args(targets))
+    if result.status != "failed" or base_dir is None:
+        return result
+    base_targets = [t for t in targets if (base_dir / t).is_file()]
+    before: list[str] = []
+    if base_targets:
+        base_result, before = await _run_module(name, python, base_dir, module, args(base_targets))
+        if base_result.status in ("error", "skipped"):
+            return result
+    new = _new_problems(output, repo_dir, before, base_dir)
+    if new is None:
+        return result
+    if not new:
+        old = sum(1 for line in output if _problem_key(line, repo_dir))
+        summary = f"{module}: no new problems ({old} already there)"
+        return CheckResult(name=name, status="passed", summary=summary)
+    noun = "problem" if len(new) == 1 else "problems"
+    return result.model_copy(
+        update={
+            "summary": f"{module} reported {len(new)} new {noun}",
+            "details": new[:_MAX_DETAILS],
+        }
     )
 
 
@@ -150,29 +222,43 @@ def _python_files(files: Sequence[str]) -> list[str]:
     return [f for f in files if f.endswith(".py")]
 
 
-async def run_lint(python: Path, repo_dir: Path, files: Sequence[str]) -> CheckResult:
-    """`ruff check` on the changed files, if the repo configures ruff."""
+async def run_lint(
+    python: Path, repo_dir: Path, files: Sequence[str], *, base_dir: Path | None = None
+) -> CheckResult:
+    """`ruff check` on the changed files, if the repo configures ruff. With `base_dir` (the
+    code before the change), only problems the change added fail it."""
     if not _tool_configured(repo_dir, "ruff", ("ruff.toml", ".ruff.toml")):
         return CheckResult(name="lint", status="skipped", summary="ruff not configured")
     targets = _python_files(files)
     if not targets:
         return CheckResult(name="lint", status="skipped", summary="no Python files changed")
-    return await _run_module(
-        "lint", python, repo_dir, "ruff", ["check", "--no-cache", "--", *targets]
-    )
+
+    def args(paths: Sequence[str]) -> list[str]:
+        return ["check", "--no-cache", "--output-format", "concise", "--", *paths]
+
+    return await _check("lint", python, repo_dir, "ruff", args, targets, base_dir)
 
 
-async def run_typecheck(python: Path, repo_dir: Path, files: Sequence[str]) -> CheckResult:
-    """mypy or pyright on the changed files, whichever the repo configures."""
+async def run_typecheck(
+    python: Path, repo_dir: Path, files: Sequence[str], *, base_dir: Path | None = None
+) -> CheckResult:
+    """mypy or pyright on the changed files, whichever the repo configures. With `base_dir`
+    (the code before the change), only problems the change added fail it."""
     targets = _python_files(files)
     if _tool_configured(repo_dir, "mypy", ("mypy.ini", ".mypy.ini")) or _mypy_in_setup_cfg(
         repo_dir
     ):
-        module, args = "mypy", ["--", *targets]
+        module = "mypy"
+
+        def args(paths: Sequence[str]) -> list[str]:
+            return ["--", *paths]
     elif _tool_configured(repo_dir, "pyright", ("pyrightconfig.json",)):
-        module, args = "pyright", targets
+        module = "pyright"
+
+        def args(paths: Sequence[str]) -> list[str]:
+            return list(paths)
     else:
         return CheckResult(name="types", status="skipped", summary="no type checker configured")
     if not targets:
         return CheckResult(name="types", status="skipped", summary="no Python files changed")
-    return await _run_module("types", python, repo_dir, module, args)
+    return await _check("types", python, repo_dir, module, args, targets, base_dir)
