@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `apimend registry list [PROVIDER]` accepts an optional provider filter.
+
 ### Changed
 
 - `apimend registry list` breaks down each manifest's change count by fixability.

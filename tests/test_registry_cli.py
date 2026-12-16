@@ -214,6 +214,26 @@ def test_registry_list() -> None:
     assert openai.endswith("19 changes (3 assisted, 16 report_only)")
 
 
+def test_registry_list_provider() -> None:
+    result = runner.invoke(app, ["registry", "list", "stripe"])
+
+    assert result.exit_code == 0, result.output
+    ids = [line.split()[0] for line in result.stdout.splitlines()]
+    assert ids
+    assert ids == sorted(key for key in registry_ids() if key.startswith("stripe/"))
+
+
+@pytest.mark.parametrize("provider", ["str", "STRIPE"])
+def test_registry_list_unknown_provider(provider: str) -> None:
+    result = runner.invoke(app, ["registry", "list", provider])
+
+    assert result.exit_code == 1
+    assert not result.stdout
+    assert f"unknown provider {provider!r}" in result.stderr
+    for known in {key.partition("/")[0] for key in registry_ids()}:
+        assert known in result.stderr
+
+
 def test_registry_schema_out_unwritable(tmp_path: Path) -> None:
     out = tmp_path / "missing" / "s.json"
     result = runner.invoke(app, ["registry", "schema", "--out", str(out)])
