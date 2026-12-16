@@ -38,7 +38,7 @@ from apimend.log import get_logger
 from apimend.memory.branch_store import BranchStore
 from apimend.memory.digest import choose_digest
 from apimend.memory.store import MemoryStore
-from apimend.memory.sync import with_digest_issue, with_item
+from apimend.memory.sync import handled_changes, with_digest_issue, with_item
 from apimend.models import Delivery, RepoMemory, RunState
 from apimend.models.delivery import Autonomy
 from apimend.models.memory import (
@@ -557,6 +557,10 @@ async def publish_plan(
             notes,
             tracked=tracked,
         )
+        # The changes an earlier apimend PR or issue already handles, from publish's own
+        # memory before this run's openings: the same set prepare skipped, for the summary.
+        digests = {c.id: change_digest(c) for c in inputs.manifest.changes}
+        duplicates = {cid: h.url for cid, h in handled_changes(memory, digests).items()}
 
         opened: list[tuple[Delivery, CreatedItem, PRMeta]] = []
         branch: str | None = None
@@ -617,6 +621,7 @@ async def publish_plan(
         state=state.model_copy(update={"notes": all_notes}),
         release_id=plan.release_id,
         opened=[(delivery, created) for delivery, created, _meta in opened],
+        duplicates=duplicates,
         branch=branch,
         notes=all_notes,
         digest=digest,

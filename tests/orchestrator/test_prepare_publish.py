@@ -446,6 +446,10 @@ def test_nothing_to_write(
             (CHANGE, "skip"),
             (WEBHOOK_CHANGE, "skip"),
         ]
+        # Publish finds the same handled changes in its own memory, so its summary can say
+        # "2 already handled" instead of "no changes" (dogfood finding 12).
+        assert result.duplicates == prepared.duplicates
+        assert set(result.duplicates) == {CHANGE, WEBHOOK_CHANGE}
 
 
 def test_publish_refuses_a_plan_the_config_does_not_allow(

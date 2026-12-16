@@ -685,6 +685,17 @@ def _github_target(github_repo: str | None) -> GitHubTarget:
     )
 
 
+def _why_nothing(result: RunResult) -> str | None:
+    """Why a run delivered nothing, when it had changes: some already handled by an open,
+    merged or closed apimend PR or issue, others not delivered."""
+    handled = len(result.duplicates)
+    other = sum(1 for d in result.state.decisions if d.change_id not in result.duplicates)
+    parts = [f"{handled} already handled"] if handled else []
+    if other:
+        parts.append(f"{other} not delivered (see the summary)")
+    return ", ".join(parts) or None
+
+
 def _run_summary(result: RunResult) -> str:
     lines: list[str] = []
     for delivery, item in result.opened:
@@ -692,13 +703,9 @@ def _run_summary(result: RunResult) -> str:
         if delivery.kind == "pull_request":
             kind = "draft PR" if delivery.draft else "PR"
         lines.append(f"Opened {kind} {item.url}")
-    handled = len(result.duplicates)
-    other = sum(1 for d in result.state.decisions if d.change_id not in result.duplicates)
-    parts = [f"{handled} already handled"] if handled else []
-    if other:
-        parts.append(f"{other} not delivered (see the summary)")
-    if not lines and parts:
-        lines.append("Nothing opened: " + ", ".join(parts) + ".")
+    why = _why_nothing(result)
+    if not lines and why is not None:
+        lines.append(f"Nothing opened: {why}.")
     # The digest issue the run opened or kept up to date (a closed one is in the notes).
     if result.digest is not None and result.digest.state == "open":
         lines.append(f"Digest issue {result.digest.url}")
@@ -873,9 +880,16 @@ def _prepare_summary(plan: WritePlan, result: RunResult) -> str:
         for pr in plan.pull_requests
     ]
     lines += [f"Planned issue {sanitize(i.title, _NOTE_CHARS)}" for i in plan.issues]
-    if plan.digest is not None:
-        lines.append("Planned digest issue update")
-    return "\n".join(lines) or _run_summary(result)
+    if not lines:
+        why = _why_nothing(result) or "no changes for this repository"
+        lines.append(f"Nothing to open: {why}.")
+    # A digest with no entries adds nothing to the digest issue: no line for it.
+    if plan.digest is not None and plan.digest.entries:
+        count = len(plan.digest.entries)
+        lines.append(
+            f"Planned digest issue update ({count} {'entry' if count == 1 else 'entries'})"
+        )
+    return "\n".join(lines)
 
 
 @app.command()
