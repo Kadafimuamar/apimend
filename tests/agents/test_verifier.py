@@ -25,6 +25,7 @@ from apimend.models import (
     AddOptionalHeaderSpec,
     AddRequiredFieldSpec,
     AnyOperation,
+    CallSite,
     ChangeAuthHeaderSpec,
     ChangeDefaultSpec,
     ChangeEnumSpec,
@@ -1025,3 +1026,76 @@ def test_lint_problems_already_in_a_changed_file_do_not_fail_the_fix(
     assert check is not None
     assert check.status == "passed"
     assert check.summary.startswith("ruff: no new problems (")
+
+
+# The AcmePay change removes `source` from POST /v1/charges, which `acmepay.Charge.create`
+# sends. The repo's tests mock the SDK, so no request is ever recorded (dogfood finding 10).
+CHARGES_OP = OperationRef(method="POST", path="/v1/charges")
+
+
+def _sdk_fix_state(repo: Path, call: str) -> RunState:
+    state = RunState(repo=repo, workspace=repo)
+    [event, _webhook] = asyncio.run(StaticWatcher(load_manifest(MANIFEST)).watch(state))
+    site = CallSite(
+        file="shop/pay.py", line=5, column=12, client="acmepay.Charge.create", operation=CHARGES_OP
+    )
+    plan = MigrationPlan(
+        change_id=event.change_id,
+        strategy="llm_edit",
+        operation=CHARGES_OP,
+        location="request.body",
+        sites=[site],
+        reason="t",
+    )
+    outcome = SiteOutcome(
+        change_id=event.change_id, file="shop/pay.py", line=5, column=12, status="applied", by="llm"
+    )
+    (repo / "shop/pay.py").write_text(
+        f"import acmepay\n\n\ndef pay(params: dict) -> object:\n    return {call}\n",
+        encoding="utf-8",
+    )
+    patch = Patch(diff="d", files=["shop/pay.py"], outcomes=[outcome])
+    return RunState(repo=repo, workspace=repo, events=[event], plans=[plan], patch=patch)
+
+
+def _sdk_contract(tmp_path: Path, call: str) -> tuple[str, str, list[str]]:
+    repo = _webhook_repo(tmp_path, {"shop/__init__.py": "", "shop/pay.py": ""})
+    report = _verify_webhooks(_sdk_fix_state(repo, call))
+    check = report.check("contract")
+    assert check is not None
+    return check.status, check.summary, check.details
+
+
+def test_a_fixed_sdk_call_is_checked_from_source_without_a_test_request(tmp_path: Path) -> None:
+    status, summary, details = _sdk_contract(
+        tmp_path, 'acmepay.Charge.create(amount=1, payment_method="pm")'
+    )
+
+    assert (status, details) == ("passed", [])
+    assert summary == "0 requests matched the 2026-11-01 spec; 1 SDK call checked from source"
+
+
+def test_an_sdk_call_that_still_sends_the_removed_field_fails(tmp_path: Path) -> None:
+    status, _summary, details = _sdk_contract(
+        tmp_path, 'acmepay.Charge.create(amount=1, source="tok")'
+    )
+
+    assert status == "failed"
+    assert details == [
+        "no test request reached POST /v1/charges",
+        "no test request came from shop/pay.py:5:12 (rewritten call site), and its call"
+        " still may send /source",
+    ]
+
+
+def test_an_sdk_call_whose_arguments_are_unknown_keeps_the_old_requirement(
+    tmp_path: Path,
+) -> None:
+    status, _summary, details = _sdk_contract(tmp_path, "acmepay.Charge.create(**params)")
+
+    assert status == "failed"
+    assert details == [
+        "no test request reached POST /v1/charges",
+        "no test request came from shop/pay.py:5:12 (rewritten call site), and its arguments"
+        " can't be read from the source",
+    ]

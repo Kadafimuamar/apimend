@@ -71,6 +71,7 @@ from apimend.tools.contract_check import (
     site_reached,
     validate_requests,
 )
+from apimend.tools.field_changes import sdk_call_at, unchecked_reason
 from apimend.tools.openapi_spec import operation_excerpt, webhook_operation
 from apimend.tools.repo_files import RepoFiles
 from apimend.tools.sandbox import worktree
@@ -341,8 +342,10 @@ class StaticVerifier:
                 recordings, state.plans, to_spec=self._spec, from_spec=self._from_spec
             ),
         ]
-        required = required_operations(state.plans, patch)
         unreached = self._unreached(recordings, patch, root, plans=state.plans)
+        unreached, reasons, settled = self._sdk_from_source(unreached, patch, state, root)
+        plans = [p for p in state.plans if p.change_id not in settled]
+        required = required_operations(plans, patch)
         contract = self._contract(
             tests,
             violations,
@@ -351,6 +354,8 @@ class StaticVerifier:
             unreached,
             result.requests_checked,
             record_errors,
+            reasons=reasons,
+            from_source=sum(1 for r in reasons.values() if r is None),
         )
         webhooks = [await self._webhooks(hooks, root)] if hooks else []
         stale = renamed_symbols(state.plans)
@@ -411,6 +416,50 @@ class StaticVerifier:
             if not site_reached(recordings, outcome.file, first, last):
                 unreached.append(f"{outcome.file}:{outcome.line}:{outcome.column}")
         return unreached
+
+    @staticmethod
+    def _sdk_from_source(
+        unreached: list[str], patch: Patch, state: RunState, root: Path
+    ) -> tuple[list[str], dict[str, str | None], set[str]]:
+        """Check each unreached site that is an SDK call from its source instead: tests that
+        mock the SDK send no request (decision "SDK calls checked from source").
+
+        Returns the sites still unreached, a reason for each SDK site (None: checked from
+        source, so no longer unreached) and the change ids whose every unreached site was
+        checked, which then need no request to their operation."""
+        events = {e.change_id: e for e in state.events}
+        plans = {p.change_id: p for p in state.plans}
+        reasons: dict[str, str | None] = {}
+        for outcome in patch.outcomes:
+            key = f"{outcome.file}:{outcome.line}:{outcome.column}"
+            event, plan = events.get(outcome.change_id), plans.get(outcome.change_id)
+            if key not in unreached or event is None or plan is None:
+                continue
+            place = (outcome.file, outcome.line, outcome.column)
+            clients = {s.client for s in plan.sites if (s.file, s.line, s.column) == place}
+            symbols = [c for c in clients if c in event.sdk_symbols]
+            if not symbols:
+                continue
+            call = sdk_call_at(
+                root,
+                outcome.file,
+                line=outcome.after_line or outcome.line,
+                column=outcome.after_column or outcome.column,
+                symbols=symbols,
+            )
+            reasons[key] = unchecked_reason(event, call)
+        still = [site for site in unreached if reasons.get(site, "") is not None]
+        settled = {
+            o.change_id
+            for o in patch.outcomes
+            if reasons.get(f"{o.file}:{o.line}:{o.column}", "") is None
+        }
+        settled -= {
+            o.change_id
+            for o in patch.outcomes
+            if o.status == "applied" and f"{o.file}:{o.line}:{o.column}" in still
+        }
+        return still, reasons, settled
 
     async def _webhooks(
         self, sites: Mapping[WebhookSite, list[PayloadShapeChangeSpec]], root: Path
@@ -541,6 +590,9 @@ class StaticVerifier:
         unreached: list[str],
         checked: int,
         record_errors: int,
+        *,
+        reasons: Mapping[str, str | None] | None = None,
+        from_source: int = 0,
     ) -> CheckResult:
         if tests.status == "error":
             return CheckResult(
@@ -549,7 +601,12 @@ class StaticVerifier:
         missing = [
             f"no test request reached {op}" for op in sorted(str(o) for o in required - seen)
         ]
-        missing += [f"no test request came from {site} (rewritten call site)" for site in unreached]
+        why = reasons or {}
+        missing += [
+            f"no test request came from {site} (rewritten call site)"
+            + (f", and {reason}" if (reason := why.get(site)) else "")
+            for site in unreached
+        ]
         details = [f"{v.method} {v.path}: {v.message}" for v in violations[:_MAX_DETAILS]] + missing
         if record_errors:
             details.append(f"{record_errors} requests could not be recorded")
@@ -560,11 +617,11 @@ class StaticVerifier:
         if missing or record_errors:
             summary = missing[0] if missing else "some requests could not be recorded"
             return CheckResult(name="contract", status="failed", summary=summary, details=details)
-        return CheckResult(
-            name="contract",
-            status="passed",
-            summary=f"{checked} requests matched the {self._spec_version} spec",
-        )
+        summary = f"{checked} requests matched the {self._spec_version} spec"
+        if from_source:
+            noun = "SDK call" if from_source == 1 else "SDK calls"
+            summary += f"; {from_source} {noun} checked from source"
+        return CheckResult(name="contract", status="passed", summary=summary)
 
     @staticmethod
     def _blocked(
