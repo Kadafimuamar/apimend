@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -199,6 +200,22 @@ def test_registry_schema_out_writes_file(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert out.read_text(encoding="utf-8") == schema_text()
     assert str(out) in result.stdout
+
+
+def test_registry_list_json() -> None:
+    result = runner.invoke(app, ["registry", "list", "--json"])
+
+    assert result.exit_code == 0, result.output
+    summaries = json.loads(result.stdout)
+    assert [item["id"] for item in summaries] == sorted(registry_ids())
+    assert {
+        "id": "github/github-2026-03-10",
+        "provider": "github",
+        "from_version": "2022-11-28",
+        "to_version": "2026-03-10",
+        "provenance": "community",
+        "changes": 2,
+    } in summaries
 
 
 def test_registry_list() -> None:

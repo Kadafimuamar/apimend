@@ -1394,12 +1394,29 @@ def registry_check(
 
 
 @registry_app.command("list")
-def registry_list() -> None:
+def registry_list(
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print manifest summaries as JSON.")
+    ] = False,
+) -> None:
     """List the manifests bundled with apimend: usable as `--manifest <id>`."""
     with _user_errors():
+        summaries: list[dict[str, str | int]] = []
         for manifest_id, path in sorted(registry_ids().items()):
             manifest = load_manifest(path)
             release = manifest.release
+            if json_output:
+                summaries.append(
+                    {
+                        "id": manifest_id,
+                        "provider": manifest.provider.id,
+                        "from_version": release.from_version,
+                        "to_version": release.to_version,
+                        "provenance": release.provenance,
+                        "changes": len(manifest.changes),
+                    }
+                )
+                continue
             counts = Counter(change.fixability for change in manifest.changes)
             breakdown = ", ".join(
                 f"{counts[level]} {level}"
@@ -1410,6 +1427,8 @@ def registry_list() -> None:
                 f"{manifest_id}  {release.from_version} -> {release.to_version}  "
                 f"{release.provenance}  {_plural(len(manifest.changes), 'change')} ({breakdown})"
             )
+        if json_output:
+            typer.echo(json.dumps(summaries, indent=2))
 
 
 @registry_app.command("schema")

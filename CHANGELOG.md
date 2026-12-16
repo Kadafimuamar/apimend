@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `apimend registry list --json` prints a JSON array of bundled manifest summaries.
+
 ### Changed
 
 - `apimend registry list` breaks down each manifest's change count by fixability.
