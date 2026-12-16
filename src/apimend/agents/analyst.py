@@ -86,18 +86,21 @@ REQUIRED_FIELD_KINDS = frozenset(
 )
 
 
-def may_be_affected(event: ChangeEvent, keys: Sequence[str] | None) -> bool:
+def may_be_affected(event: ChangeEvent, call: HttpCall | SdkCall) -> bool:
     """False only when a call certainly escapes a change to one request-body field, by
-    the top-level fields it certainly sends (`HttpCall.body_keys`, `SdkCall.body_keys`):
-    it doesn't send a removed, retyped or narrowed field, or the parent of a nested field
-    that became required; or it already sends a top-level field that became required."""
+    the top-level fields it certainly sends (`body_keys`) and may also send
+    (`optional_keys`): it can't send a removed, retyped or narrowed field, or the parent of
+    a nested field that became required; or it always sends a top-level field that
+    became required."""
+    keys = call.body_keys
     if keys is None or event.location != "request.body" or not event.pointer.startswith("/"):
         return True
     segments = [s.replace("~1", "/").replace("~0", "~") for s in event.pointer[1:].split("/")]
+    may_send = segments[0] in keys or segments[0] in call.optional_keys
     if event.kind in SENT_FIELD_KINDS:
-        return segments[0] in keys
+        return may_send
     if event.kind in REQUIRED_FIELD_KINDS:
-        return segments[0] in keys if len(segments) > 1 else segments[0] not in keys
+        return may_send if len(segments) > 1 else segments[0] not in keys
     return True
 
 
@@ -129,7 +132,7 @@ class StaticAnalyst:
                 found_by="static",
             )
             for r in resolved
-            if star or (r.operation == event.operation and may_be_affected(event, r.call.body_keys))
+            if star or (r.operation == event.operation and may_be_affected(event, r.call))
         ]
         sites.extend(
             CallSite(
@@ -142,7 +145,7 @@ class StaticAnalyst:
                 found_by="static",
             )
             for c in await self._sdk_calls(state.source_dir, event.sdk_symbols)
-            if star or may_be_affected(event, c.body_keys)
+            if star or may_be_affected(event, c)
         )
         sites.sort(key=lambda s: (s.file, s.line, s.column))
         return ImpactReport(change_id=event.change_id, call_sites=sites)
@@ -387,15 +390,13 @@ class LLMAnalyst:
         root = state.source_dir
         files = self._files.setdefault(root, RepoFiles(root))
         unresolved = [
-            c
-            for c in await self._static.unresolved_calls(root)
-            if may_be_affected(event, c.body_keys)
+            c for c in await self._static.unresolved_calls(root) if may_be_affected(event, c)
         ]
         # Calls that certainly escape the change: not leads, never sites.
         cleared = {
             (c.file, c.line)
             for c in await self._static.http_calls(root)
-            if not may_be_affected(event, c.body_keys)
+            if not may_be_affected(event, c)
         }
         mentions, http_modules = await asyncio.to_thread(self._leads, files, event)
         mentions = [m for m in mentions if (m.file, m.line) not in cleared]

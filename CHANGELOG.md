@@ -19,6 +19,7 @@ All notable changes to apimend are documented here. The format follows
 
 - The scan no longer reports a call for a removed, retyped or narrowed request-body field when the call certainly doesn't send that field (for example, code that already sends `assignees` is not flagged for GitHub's removed `assignee`). Calls whose body it can't read are still reported.
 - A request-body field that becomes required no longer flags calls that certainly escape it: for a nested field (Stripe's `billing_cycle_anchor.type`), calls that don't send the parent; for a top-level field, calls that already send it.
+- The scan reads a body dict that the code builds up by key (`data["description"] = ...`), also when it is passed to an SDK call as `**data`: a call no longer gets flagged for a removed field it can never send.
 - The lint and type checks fail a fix only on problems it added: problems already in the changed files, or in the modules they import, no longer make every fix "Not verified".
 
 ### Fixed
