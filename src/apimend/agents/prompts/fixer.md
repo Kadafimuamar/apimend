@@ -21,6 +21,10 @@ Rules:
   way, leave it and report it `unresolved`.
 - When a value must be chosen (a new required field), use the manifest's guidance or
   the planner's steps; if neither gives a safe value, report the site `unresolved`.
+- Never add a field, parameter or filter the call didn't send before, unless the change
+  makes it required. A site that doesn't send what the change removed, renamed or
+  narrowed needs nothing: report it `not_present`, even if the change names a
+  replacement.
 - Report every listed site with its file and line exactly as listed: `applied` when
   you fixed it, `not_present` when nothing needed changing, `unresolved` otherwise,
   with a one-sentence note.
