@@ -21,6 +21,7 @@ All notable changes to apimend are documented here. The format follows
 - A request-body field that becomes required no longer flags calls that certainly escape it: for a nested field (Stripe's `billing_cycle_anchor.type`), calls that don't send the parent; for a top-level field, calls that already send it.
 - The scan reads a body dict that the code builds up by key (`data["description"] = ...`), also when it is passed to an SDK call as `**data`: a call no longer gets flagged for a removed field it can never send.
 - The lint and type checks fail a fix only on problems it added: problems already in the changed files, or in the modules they import, no longer make every fix "Not verified".
+- A fixed SDK call that the repo's tests mock (so no request is ever sent) is checked from its source: once it no longer sends a removed field, or always sends a newly required one, it passes the contract check, and the report says how many calls were checked this way.
 
 ### Fixed
 

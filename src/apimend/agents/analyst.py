@@ -53,55 +53,13 @@ from apimend.tools.code_search import (
     find_sdk_calls,
     locate_call,
 )
+from apimend.tools.field_changes import may_be_affected
 from apimend.tools.http_resolver import ResolvedCall, resolve_call
 from apimend.tools.openapi_spec import SpecIndex
 from apimend.tools.repo_files import Mention, RepoFiles
 from apimend.tools.webhook_resolver import WebhookHandler, find_webhook_handlers
 
 _log = get_logger("apimend.agents.analyst")
-
-# Kinds where a change to one request-body field reaches only the calls that send it: the
-# field is gone, retyped or narrowed. Others (a new required field) reach the calls that
-# don't send it, so they keep every call of the operation.
-SENT_FIELD_KINDS = frozenset(
-    {
-        "request-property-removed",
-        "request-property-removed-before-sunset",
-        "request-property-removed-with-deprecation",
-        "request-property-type-changed",
-        "request-property-list-of-types-narrowed",
-        "request-property-became-enum",
-        "request-property-enum-value-removed",
-        "request-property-x-extensible-enum-value-removed",
-        "request-property-any-of-removed",
-        "request-property-one-of-removed",
-    }
-)
-
-
-# Kinds where a request-body field becomes required. Nested (`/a/b`), it matters only to
-# calls that send the parent `a`; top-level (`/a`), only to calls that don't send `a`.
-REQUIRED_FIELD_KINDS = frozenset(
-    {"new-required-request-property", "request-property-became-required"}
-)
-
-
-def may_be_affected(event: ChangeEvent, call: HttpCall | SdkCall) -> bool:
-    """False only when a call certainly escapes a change to one request-body field, by
-    the top-level fields it certainly sends (`body_keys`) and may also send
-    (`optional_keys`): it can't send a removed, retyped or narrowed field, or the parent of
-    a nested field that became required; or it always sends a top-level field that
-    became required."""
-    keys = call.body_keys
-    if keys is None or event.location != "request.body" or not event.pointer.startswith("/"):
-        return True
-    segments = [s.replace("~1", "/").replace("~0", "~") for s in event.pointer[1:].split("/")]
-    may_send = segments[0] in keys or segments[0] in call.optional_keys
-    if event.kind in SENT_FIELD_KINDS:
-        return may_send
-    if event.kind in REQUIRED_FIELD_KINDS:
-        return may_send if len(segments) > 1 else segments[0] not in keys
-    return True
 
 
 class StaticAnalyst:
