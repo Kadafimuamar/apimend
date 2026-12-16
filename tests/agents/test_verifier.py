@@ -1003,3 +1003,25 @@ def test_verifier_uses_the_configured_timeout(
 
 class _Stop(Exception):
     pass
+
+
+def test_lint_problems_already_in_a_changed_file_do_not_fail_the_fix(
+    sample_git_repo: Path,
+) -> None:
+    state = asyncio.run(_fixed_state(sample_git_repo))
+    assert state.patch is not None
+    [changed] = [f for f in state.patch.files if f.endswith(".py")][:1]
+    asyncio.run(run_git(["stash", "-q"], cwd=sample_git_repo))
+    (sample_git_repo / "ruff.toml").write_text("", encoding="utf-8")
+    path = sample_git_repo / changed
+    path.write_text("import os\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+    commit = ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "lint"]
+    asyncio.run(run_git(["add", "ruff.toml"], cwd=sample_git_repo))
+    asyncio.run(run_git(commit, cwd=sample_git_repo))
+    state = asyncio.run(_fixed_state(sample_git_repo))
+
+    check = _verify(state, Path(sys.executable)).check("lint")  # this venv has ruff
+
+    assert check is not None
+    assert check.status == "passed"
+    assert check.summary.startswith("ruff: no new problems (")

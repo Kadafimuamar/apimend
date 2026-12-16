@@ -27,7 +27,7 @@ from apimend.agents.repo_tools import (
     sanitize,
 )
 from apimend.config import RepoTests
-from apimend.errors import AgentError, ToolError
+from apimend.errors import AgentError, SandboxError, ToolError
 from apimend.log import get_logger
 from apimend.models import (
     AddOptionalHeaderSpec,
@@ -73,6 +73,7 @@ from apimend.tools.contract_check import (
 )
 from apimend.tools.openapi_spec import operation_excerpt, webhook_operation
 from apimend.tools.repo_files import RepoFiles
+from apimend.tools.sandbox import worktree
 from apimend.tools.secret_guard import (
     find_violations,
     find_worktree_violations,
@@ -354,8 +355,7 @@ class StaticVerifier:
         webhooks = [await self._webhooks(hooks, root)] if hooks else []
         stale = renamed_symbols(state.plans)
         stale_checks = [await self._stale_symbols(root, stale)] if stale else []
-        lint = await run_lint(self._python, root, patch.files)
-        types = await run_typecheck(self._python, root, patch.files)
+        lint, types = await self._style_checks(root, patch.files)
         report = VerificationReport(
             checks=[guard, tests, contract, *webhooks, *stale_checks, lint, types],
             contract_violations=violations,
@@ -363,6 +363,25 @@ class StaticVerifier:
         )
         _log.info("verifier.done", passed=report.passed, requests=result.requests_checked)
         return report
+
+    async def _style_checks(
+        self, root: Path, files: Sequence[str]
+    ) -> tuple[CheckResult, CheckResult]:
+        """Lint and types on the changed files. When one fails, it runs again on a checkout of
+        the code before the change, and fails only on problems the change added."""
+        lint = await run_lint(self._python, root, files)
+        types = await run_typecheck(self._python, root, files)
+        if "failed" not in (lint.status, types.status):
+            return lint, types
+        try:
+            async with worktree(root) as base:
+                if lint.status == "failed":
+                    lint = await run_lint(self._python, root, files, base_dir=base.repo_dir)
+                if types.status == "failed":
+                    types = await run_typecheck(self._python, root, files, base_dir=base.repo_dir)
+        except SandboxError as exc:
+            _log.warning("verifier.no_base_checkout", error=str(exc))
+        return lint, types
 
     @staticmethod
     def _unreached(
