@@ -75,6 +75,23 @@ def test_run_tests_failing_suite(tmp_path: Path) -> None:
     assert any(d.startswith("FAILED test_x.py::test_bad") for d in result.details)
 
 
+def test_run_tests_reads_failures_when_the_repo_forces_color(tmp_path: Path) -> None:
+    # Dogfood finding 11: TimeTracker's addopts has --color=yes, which hid the FAILED lines.
+    repo = _write(
+        tmp_path,
+        {
+            "pytest.ini": "[pytest]\naddopts = --color=yes\n",
+            "test_x.py": "def test_good(): pass\ndef test_bad(): assert 1 == 2\n",
+        },
+    )
+
+    result = asyncio.run(run_tests(PY, repo))
+
+    assert result.summary == "1 failed, 1 passed"
+    assert any(d.startswith("FAILED test_x.py::test_bad") for d in result.details)
+    assert not any("\x1b[" in d for d in result.details)
+
+
 def test_run_tests_no_tests_collected_fails(tmp_path: Path) -> None:
     result = asyncio.run(run_tests(PY, tmp_path))
 

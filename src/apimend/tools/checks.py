@@ -75,7 +75,8 @@ async def run_tests(
     if caller_path := child_env.get("PYTHONPATH"):
         path = os.pathsep.join([path, caller_path])
     child_env.update(PYTHONPATH=path, PYTHONDONTWRITEBYTECODE="1")
-    argv = [str(python), "-m", "pytest", "-q", "-p", "no:cacheprovider", *extra_args]
+    # --color=no after the repo's addopts: its FAILED lines are read and shown in the report.
+    argv = [str(python), "-m", "pytest", "-q", "--color=no", "-p", "no:cacheprovider", *extra_args]
     try:
         result = await run_command(argv, cwd=repo_dir, timeout=timeout, env=child_env)
     except SandboxError as exc:

@@ -26,6 +26,7 @@ All notable changes to apimend are documented here. The format follows
 ### Fixed
 
 - The Stripe `2026-09-30.endive` manifest names each change's stripe-python call (`sdk_symbols`), so the scan finds code that calls Stripe through the SDK, such as `stripe.checkout.Session.create(payment_method_types=...)`. Before, it found only raw HTTP calls.
+- A failing test is named in the report again when the repo's pytest config forces colored output (`addopts = --color=yes`): the Verifier runs pytest with `--color=no`.
 
 ## [0.1.0] - 2026-12-15
 
