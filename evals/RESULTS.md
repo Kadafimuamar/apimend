@@ -208,3 +208,33 @@ Same command, after the review fixes rewrapped `agents/prompts/classify.md` at 1
 | ledger-refund-reason | 1/1 | 0/0 | 0 | 0 | $0.0000 (1 unpriced) | yes |
 
 - No prompt changed in S10 PRs 3a and 3b; this run checks that the fix pipeline still verifies after the two-job split. Two cases, one run each.
+
+## 2026-12-16, full fix suite, openai-chat:nvidia/nemotron-3-ultra-550b-a55b
+
+`uv run python -m evals.run --suite fix --model openai-chat:nvidia/nemotron-3-ultra-550b-a55b --case <case> --reports <dir>` on `main` at `2922b7c` (after #40), NVIDIA's free endpoint, one process per case, run one after the other with a two-minute gap, no retries. No case hit a 429 or 503. Free tier, so cost is unpriced.
+
+| case | verified | issues | bad PRs | repair rounds | cost | pass |
+|---|---:|---:|---:|---:|---:|---|
+| charge-export | 1/1 | 0/0 | 0 | 0 | $0.0000 (6 unpriced) | yes |
+| charge-lookup | 1/1 | 0/0 | 0 | 0 | $0.0000 (6 unpriced) | yes |
+| charge-lookup-async | 1/1 | 0/0 | 0 | 0 | $0.0000 (6 unpriced) | yes |
+| hooks-payment-method | 1/1 | 0/0 | 0 | 0 | $0.0000 | yes |
+| ledger-auth-bearer | 1/1 | 0/0 | 0 | 0 | $0.0000 (1 unpriced) | yes |
+| ledger-card-velocity | 1/1 | 0/0 | 0 | 0 | $0.0000 (4 unpriced) | yes |
+| ledger-currency-renamed | 1/1 | 0/0 | 0 | 0 | $0.0000 (1 unpriced) | yes |
+| ledger-customer-moved | 1/1 | 0/0 | 0 | 0 | $0.0000 (1 unpriced) | yes |
+| ledger-default-limit | 1/1 | 0/0 | 0 | 0 | $0.0000 (1 unpriced) | yes |
+| ledger-idempotency-key | 0/1 | 0/0 | 0 | 3 | $0.0000 (6 unpriced) | no |
+| ledger-refund-amount-string | 1/1 | 0/0 | 0 | 0 | $0.0000 (4 unpriced) | yes |
+| ledger-refund-reason | 1/1 | 0/0 | 0 | 0 | $0.0000 (1 unpriced) | yes |
+| ledger-refunds-scope | 0/0 | 1/1 | 0 | 0 | $0.0000 (1 unpriced) | yes |
+| ledger-statement-descriptor | 1/1 | 0/0 | 0 | 0 | $0.0000 (1 unpriced) | yes |
+| pinned-version-bump | 1/1 | 0/0 | 0 | 0 | $0.0000 (1 unpriced) | yes |
+| refund-desk | 1/1 | 0/0 | 0 | 0 | $0.0000 (6 unpriced) | yes |
+| refund-wrapper | 1/1 | 0/0 | 0 | 0 | $0.0000 (6 unpriced) | yes |
+| sdk-signature-changed | 1/1 | 0/0 | 0 | 0 | $0.0000 (3 unpriced) | yes |
+| sdk-symbol-renamed | 1/1 | 0/0 | 0 | 0 | $0.0000 | yes |
+
+- 17 of 18 expected fixes verified (94%), the one expected issue (`ledger-refunds-scope`) right, 0 bad PRs: meets the fix-suite target. One run.
+- `ledger-idempotency-key` was not fixed after 3 repair rounds (tests: 3 failed; contract: 3 requests still violate the spec; the Critic did not accept the edit). It was routed to an issue, not a PR.
+- Run because NVIDIA retired `mistralai/mistral-large-4-1t-a52b` (requests return 410 Gone). This run replaces it in `docs/models.md`.

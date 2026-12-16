@@ -8,7 +8,7 @@ These are the models that have met them so far. Every run, with its full scores,
 | Role (`.apimend.yml` key) | Eval suite and target | Passed | Last run |
 |---|---|---|---|
 | Analyst (`analyst`) | 3 repos: call-site recall ≥ 95%, precision ≥ 90% | `groq:openai/gpt-oss-120b`, `groq:qwen/qwen3.8-27b` (both 100% / 100%) | 2026-12-03 |
-| Planner, Fixer, Critic (`planner`, `fixer`, `critic`) | fix suite: ≥ 80% of expected fixes verified, 0 bad PRs | `openai-chat:mistralai/mistral-large-4-1t-a52b` (every case run verified, 0 bad PRs) | 2026-12-15 |
+| Planner, Fixer, Critic (`planner`, `fixer`, `critic`) | fix suite: ≥ 80% of expected fixes verified, 0 bad PRs | `openai-chat:nvidia/nemotron-3-ultra-550b-a55b` (17/18 expected fixes verified, 0 bad PRs) | 2026-12-16 |
 | Comment classifier (`liaison`) | 8 comments: accuracy ≥ 85%, keyword recall ≥ 80%, 0 leaks | `groq:openai/gpt-oss-120b` (100%, 100%, 0 leaks) | 2026-12-05 |
 | Outcome learner (`liaison`) | 7 closed PRs: rule recall and precision ≥ 80%, 0 leaks | `groq:openai/gpt-oss-120b` (100%, 100%, 0 leaks) | 2026-12-05 |
 | Watcher (`watcher`) | none yet | not measured | |
@@ -20,6 +20,8 @@ What the table does not say:
 - Results are for these suites, which use small demo repos. Larger repos can need a stronger
   model, more repair rounds or a bigger budget.
 - Free tiers change their models and limits. The dates say when each result was measured.
+  `openai-chat:mistralai/mistral-large-4-1t-a52b` passed the fix suite until 2026-12-15, but
+  NVIDIA has since retired it (requests return 410 Gone).
 
 ## A tested setup
 
@@ -28,7 +30,7 @@ All of these run on free tiers: Groq (`GROQ_API_KEY`) and NVIDIA's OpenAI-compat
 
 ```yaml
 models:
-  default: openai-chat:mistralai/mistral-large-4-1t-a52b   # planner, fixer, critic
+  default: openai-chat:nvidia/nemotron-3-ultra-550b-a55b   # planner, fixer, critic
   analyst: groq:openai/gpt-oss-120b
   liaison: groq:openai/gpt-oss-120b   # comment classifier and outcome learner
 ```

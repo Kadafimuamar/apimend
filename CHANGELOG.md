@@ -25,6 +25,7 @@ All notable changes to apimend are documented here. The format follows
 
 ### Fixed
 
+- `docs/models.md` recommends `openai-chat:nvidia/nemotron-3-ultra-550b-a55b` for the Planner, Fixer and Critic: NVIDIA retired Mistral Large 4, which the tested setup used before, and Nemotron Ultra passed the full fix suite (17/18 expected fixes verified, 0 bad PRs).
 - The Stripe `2026-09-30.endive` manifest names each change's stripe-python call (`sdk_symbols`), so the scan finds code that calls Stripe through the SDK, such as `stripe.checkout.Session.create(payment_method_types=...)`. Before, it found only raw HTTP calls.
 - A failing test is named in the report again when the repo's pytest config forces colored output (`addopts = --color=yes`): the Verifier runs pytest with `--color=no`.
 
