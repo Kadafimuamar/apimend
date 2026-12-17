@@ -8,6 +8,7 @@ All notable changes to apimend are documented here. The format follows
 
 ### Added
 
+- `apimend registry list --json` prints a JSON array of bundled manifest summaries.
 - `apimend registry list [PROVIDER]` accepts an optional provider filter.
 - `apimend registry show <id>` lists the changes in a bundled manifest.
 
