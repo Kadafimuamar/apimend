@@ -210,6 +210,8 @@ def test_registry_list() -> None:
     (github,) = [line for line in lines if line.startswith("github/github-2026-03-10")]
     assert "2022-11-28 -> 2026-03-10" in github
     assert "community" in github
+    (openai,) = [line for line in lines if line.startswith("openai/openai-2026-12-01 ")]
+    assert openai.endswith("19 changes (3 assisted, 16 report_only)")
 
 
 def test_registry_schema_out_unwritable(tmp_path: Path) -> None:

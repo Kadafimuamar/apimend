@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+from collections import Counter
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from datetime import date
@@ -1399,9 +1400,15 @@ def registry_list() -> None:
         for manifest_id, path in sorted(registry_ids().items()):
             manifest = load_manifest(path)
             release = manifest.release
+            counts = Counter(change.fixability for change in manifest.changes)
+            breakdown = ", ".join(
+                f"{counts[level]} {level}"
+                for level in ("auto", "assisted", "report_only")
+                if counts[level]
+            )
             typer.echo(
                 f"{manifest_id}  {release.from_version} -> {release.to_version}  "
-                f"{release.provenance}  {_plural(len(manifest.changes), 'change')}"
+                f"{release.provenance}  {_plural(len(manifest.changes), 'change')} ({breakdown})"
             )
 
 

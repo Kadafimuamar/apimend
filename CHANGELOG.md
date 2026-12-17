@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `apimend registry list` breaks down each manifest's change count by fixability.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
