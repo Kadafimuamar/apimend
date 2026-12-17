@@ -234,6 +234,26 @@ def test_registry_list_unknown_provider(provider: str) -> None:
         assert known in result.stderr
 
 
+def test_registry_show() -> None:
+    result = runner.invoke(app, ["registry", "show", "github/github-2026-03-10"])
+
+    assert result.exit_code == 0, result.output
+    prefix = "github/2026-03-10/request-property-removed-repos-owner-repo-issues-"
+    assert result.stdout.splitlines() == [
+        prefix + "assignee  POST /repos/{owner}/{repo}/issues  assisted",
+        prefix + "issue  PATCH /repos/{owner}/{repo}/issues/{issue_number}  assisted",
+        "2 changes",
+    ]
+
+
+def test_registry_show_unknown_id() -> None:
+    result = runner.invoke(app, ["registry", "show", "github/missing"])
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr == "error: unknown manifest 'github/missing' (see apimend registry list)\n"
+
+
 def test_registry_schema_out_unwritable(tmp_path: Path) -> None:
     out = tmp_path / "missing" / "s.json"
     result = runner.invoke(app, ["registry", "schema", "--out", str(out)])
