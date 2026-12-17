@@ -6,6 +6,10 @@ All notable changes to apimend are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `apimend registry show <id>` lists the changes in a bundled manifest.
+
 ### Changed
 
 - `apimend registry list` breaks down each manifest's change count by fixability.

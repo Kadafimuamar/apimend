@@ -24,7 +24,7 @@ from apimend.agents.base import RunBudget, build_model, resolve_model
 from apimend.agents.repo_tools import sanitize
 from apimend.agents.watcher import LLMWatcher
 from apimend.config import CONFIG_FILE, ApimendConfig, find_config, load_config
-from apimend.errors import ApimendError, ConfigError, MemoryStoreError, PlanRefused
+from apimend.errors import ApimendError, ConfigError, ManifestError, MemoryStoreError, PlanRefused
 from apimend.log import configure_logging
 from apimend.memory.local_store import LocalStore
 from apimend.models import LearnedRule, RunState, WritePlan
@@ -1424,6 +1424,19 @@ def registry_list() -> None:
                 f"{manifest_id}  {release.from_version} -> {release.to_version}  "
                 f"{release.provenance}  {_plural(len(manifest.changes), 'change')} ({breakdown})"
             )
+
+
+@registry_app.command("show")
+def registry_show(manifest_id: Annotated[str, typer.Argument(metavar="ID")]) -> None:
+    """List changes in a bundled manifest."""
+    with _user_errors():
+        path = registry_ids().get(manifest_id)
+        if path is None:
+            raise ManifestError(f"unknown manifest {manifest_id!r} (see apimend registry list)")
+        manifest = load_manifest(path)
+        for change in manifest.changes:
+            typer.echo(f"{change.id}  {change.target.ref}  {change.fixability}")
+        typer.echo(_plural(len(manifest.changes), "change"))
 
 
 @registry_app.command("schema")
