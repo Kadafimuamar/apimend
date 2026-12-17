@@ -24,7 +24,7 @@ from apimend.agents.base import RunBudget, build_model, resolve_model
 from apimend.agents.repo_tools import sanitize
 from apimend.agents.watcher import LLMWatcher
 from apimend.config import CONFIG_FILE, ApimendConfig, find_config, load_config
-from apimend.errors import ApimendError, ConfigError, MemoryStoreError, PlanRefused
+from apimend.errors import ApimendError, ConfigError, ManifestError, MemoryStoreError, PlanRefused
 from apimend.log import configure_logging
 from apimend.memory.local_store import LocalStore
 from apimend.models import LearnedRule, RunState, WritePlan
@@ -686,6 +686,17 @@ def _github_target(github_repo: str | None) -> GitHubTarget:
     )
 
 
+def _why_nothing(result: RunResult) -> str | None:
+    """Why a run delivered nothing, when it had changes: some already handled by an open,
+    merged or closed apimend PR or issue, others not delivered."""
+    handled = len(result.duplicates)
+    other = sum(1 for d in result.state.decisions if d.change_id not in result.duplicates)
+    parts = [f"{handled} already handled"] if handled else []
+    if other:
+        parts.append(f"{other} not delivered (see the summary)")
+    return ", ".join(parts) or None
+
+
 def _run_summary(result: RunResult) -> str:
     lines: list[str] = []
     for delivery, item in result.opened:
@@ -693,13 +704,9 @@ def _run_summary(result: RunResult) -> str:
         if delivery.kind == "pull_request":
             kind = "draft PR" if delivery.draft else "PR"
         lines.append(f"Opened {kind} {item.url}")
-    handled = len(result.duplicates)
-    other = sum(1 for d in result.state.decisions if d.change_id not in result.duplicates)
-    parts = [f"{handled} already handled"] if handled else []
-    if other:
-        parts.append(f"{other} not delivered (see the summary)")
-    if not lines and parts:
-        lines.append("Nothing opened: " + ", ".join(parts) + ".")
+    why = _why_nothing(result)
+    if not lines and why is not None:
+        lines.append(f"Nothing opened: {why}.")
     # The digest issue the run opened or kept up to date (a closed one is in the notes).
     if result.digest is not None and result.digest.state == "open":
         lines.append(f"Digest issue {result.digest.url}")
@@ -874,9 +881,16 @@ def _prepare_summary(plan: WritePlan, result: RunResult) -> str:
         for pr in plan.pull_requests
     ]
     lines += [f"Planned issue {sanitize(i.title, _NOTE_CHARS)}" for i in plan.issues]
-    if plan.digest is not None:
-        lines.append("Planned digest issue update")
-    return "\n".join(lines) or _run_summary(result)
+    if not lines:
+        why = _why_nothing(result) or "no changes for this repository"
+        lines.append(f"Nothing to open: {why}.")
+    # A digest with no entries adds nothing to the digest issue: no line for it.
+    if plan.digest is not None and plan.digest.entries:
+        count = len(plan.digest.entries)
+        lines.append(
+            f"Planned digest issue update ({count} {'entry' if count == 1 else 'entries'})"
+        )
+    return "\n".join(lines)
 
 
 @app.command()
@@ -1395,14 +1409,28 @@ def registry_check(
 
 @registry_app.command("list")
 def registry_list(
+    provider: Annotated[
+        str | None, typer.Argument(help="Filter by exact provider id (case-sensitive).")
+    ] = None,
     json_output: Annotated[
         bool, typer.Option("--json", help="Print manifest summaries as JSON.")
     ] = False,
 ) -> None:
     """List the manifests bundled with apimend: usable as `--manifest <id>`."""
     with _user_errors():
+        manifests = registry_ids()
+        if provider is not None:
+            matches = {
+                key: path for key, path in manifests.items() if key.partition("/")[0] == provider
+            }
+            if not matches:
+                providers = sorted({key.partition("/")[0] for key in manifests})
+                raise ConfigError(
+                    f"unknown provider {provider!r}. Available providers: {', '.join(providers)}"
+                )
+            manifests = matches
         summaries: list[dict[str, str | int]] = []
-        for manifest_id, path in sorted(registry_ids().items()):
+        for manifest_id, path in sorted(manifests.items()):
             manifest = load_manifest(path)
             release = manifest.release
             if json_output:
@@ -1429,6 +1457,19 @@ def registry_list(
             )
         if json_output:
             typer.echo(json.dumps(summaries, indent=2))
+
+
+@registry_app.command("show")
+def registry_show(manifest_id: Annotated[str, typer.Argument(metavar="ID")]) -> None:
+    """List changes in a bundled manifest."""
+    with _user_errors():
+        path = registry_ids().get(manifest_id)
+        if path is None:
+            raise ManifestError(f"unknown manifest {manifest_id!r} (see apimend registry list)")
+        manifest = load_manifest(path)
+        for change in manifest.changes:
+            typer.echo(f"{change.id}  {change.target.ref}  {change.fixability}")
+        typer.echo(_plural(len(manifest.changes), "change"))
 
 
 @registry_app.command("schema")

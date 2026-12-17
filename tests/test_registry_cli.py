@@ -231,6 +231,57 @@ def test_registry_list() -> None:
     assert openai.endswith("19 changes (3 assisted, 16 report_only)")
 
 
+def test_registry_list_provider_json() -> None:
+    result = runner.invoke(app, ["registry", "list", "stripe", "--json"])
+
+    assert result.exit_code == 0, result.output
+    summaries = json.loads(result.stdout)
+    expected = sorted(key for key in registry_ids() if key.startswith("stripe/"))
+    assert expected
+    assert [item["id"] for item in summaries] == expected
+    assert {item["provider"] for item in summaries} == {"stripe"}
+
+
+def test_registry_list_provider() -> None:
+    result = runner.invoke(app, ["registry", "list", "stripe"])
+
+    assert result.exit_code == 0, result.output
+    ids = [line.split()[0] for line in result.stdout.splitlines()]
+    assert ids
+    assert ids == sorted(key for key in registry_ids() if key.startswith("stripe/"))
+
+
+@pytest.mark.parametrize("provider", ["str", "STRIPE"])
+def test_registry_list_unknown_provider(provider: str) -> None:
+    result = runner.invoke(app, ["registry", "list", provider])
+
+    assert result.exit_code == 1
+    assert not result.stdout
+    assert f"unknown provider {provider!r}" in result.stderr
+    for known in {key.partition("/")[0] for key in registry_ids()}:
+        assert known in result.stderr
+
+
+def test_registry_show() -> None:
+    result = runner.invoke(app, ["registry", "show", "github/github-2026-03-10"])
+
+    assert result.exit_code == 0, result.output
+    prefix = "github/2026-03-10/request-property-removed-repos-owner-repo-issues-"
+    assert result.stdout.splitlines() == [
+        prefix + "assignee  POST /repos/{owner}/{repo}/issues  assisted",
+        prefix + "issue  PATCH /repos/{owner}/{repo}/issues/{issue_number}  assisted",
+        "2 changes",
+    ]
+
+
+def test_registry_show_unknown_id() -> None:
+    result = runner.invoke(app, ["registry", "show", "github/missing"])
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr == "error: unknown manifest 'github/missing' (see apimend registry list)\n"
+
+
 def test_registry_schema_out_unwritable(tmp_path: Path) -> None:
     out = tmp_path / "missing" / "s.json"
     result = runner.invoke(app, ["registry", "schema", "--out", str(out)])
