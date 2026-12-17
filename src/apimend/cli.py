@@ -1444,8 +1444,7 @@ def registry_list(
                         "provenance": release.provenance,
                         "changes": len(manifest.changes),
                         "fixability": {
-                            level: counts[level]
-                            for level in ("auto", "assisted", "report_only")
+                            level: counts[level] for level in ("auto", "assisted", "report_only")
                         },
                     }
                 )
