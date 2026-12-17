@@ -10,6 +10,10 @@ All notable changes to apimend are documented here. The format follows
 
 - `apimend registry list` breaks down each manifest's change count by fixability.
 
+### Fixed
+
+- In the two-job Action, a run whose changes an earlier apimend PR already handles says so: prepare prints `Nothing to open: N already handled.` and publish `Nothing opened: N already handled.`, as a single `apimend run` does. Before, prepare printed `Planned digest issue update` even when the digest listed nothing, and publish said `no changes for this repository`.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added

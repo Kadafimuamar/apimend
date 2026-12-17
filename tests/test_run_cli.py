@@ -18,8 +18,8 @@ from apimend import cli
 from apimend.cli import app
 from apimend.config import ApimendConfig
 from apimend.errors import ConfigError
-from apimend.models import DigestIssue, DigestState, RunState, WritePlan
-from apimend.models.write_plan import RespondPlan
+from apimend.models import DigestEntry, DigestIssue, DigestState, RunState, WritePlan
+from apimend.models.write_plan import PlannedDigest, RespondPlan
 from apimend.orchestrator.github_run import GitHubTarget, RunResult
 from apimend.orchestrator.respond_checks import RespondResult
 from apimend.orchestrator.respond_publish import RespondContext
@@ -329,6 +329,37 @@ def test_run_summary_names_the_digest_issue_of_a_feature_only_run() -> None:
     assert summary(_digest_result(None)) == nothing
 
 
+def _entry(n: int) -> DigestEntry:
+    return DigestEntry(
+        change_id=f"acmepay/2026-11-01/feature-{n}",
+        provider="acmepay",
+        release="acmepay-2026-11-01",
+        published="2026-11-01",
+        change_digest="sha256:" + "0" * 64,
+        summary="A new field",
+        benefit="Less code",
+        suggest_when="Always",
+        first_seen_run="run",
+    )
+
+
+@pytest.mark.parametrize(("entries", "line"), [(0, None), (1, "1 entry"), (2, "2 entries")])
+def test_prepare_summary_names_a_digest_update_only_when_it_lists_something(
+    entries: int, line: str | None
+) -> None:
+    summary = cli._prepare_summary  # pyright: ignore[reportPrivateUsage]
+    digest = PlannedDigest(
+        entries=[_entry(n) for n in range(entries)], released=[], fallback_entries=None
+    )
+    plan = WritePlan.model_construct(pull_requests=[], issues=[], digest=digest)
+    result = RunResult(state=RunState(repo=Path("/repo")), release_id="r")
+
+    text = summary(plan, result)
+
+    first = "Nothing to open: no changes for this repository."
+    assert text == (first if line is None else f"{first}\nPlanned digest issue update ({line})")
+
+
 # --- prepare and publish: the two-job Action -----------------------------------------
 
 
@@ -399,6 +430,35 @@ def test_prepare_writes_a_plan_and_opens_nothing(
     assert "(planned)" in summary.read_text()
     assert "https://github.test" not in summary.read_text()
     assert TOKEN not in result.stdout + result.stderr + summary.read_text()
+
+
+def test_prepare_names_changes_an_open_pr_already_handles(
+    sample_git_repo: Path,
+    sample_python: Path,
+    remote: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Dogfood finding 12: with PR #1 still open, prepare printed only "Planned digest issue
+    # update" for a digest with nothing in it, and never said the changes were handled.
+    fake = FakeGitHub()
+    monkeypatch.setattr(cli, "_github_transport", lambda: fake.transport)
+    env = _prepare_env(remote)
+    opened = _invoke(sample_git_repo, env, "--python", str(sample_python))
+    assert opened.exit_code == 0, opened.stderr + opened.stdout
+    fake.refs["main"] = _head(sample_git_repo)
+    plan_path = tmp_path / "plan.json"
+    by_id = [*OPTIONS]
+    by_id[1] = "acmepay/acmepay-2026-11-01"
+
+    result = _prepare(
+        sample_git_repo, env, plan_path, "--python", str(sample_python), options=by_id
+    )
+
+    assert result.exit_code == 0, result.stderr + result.stdout
+    plan = WritePlan.model_validate_json(plan_path.read_text())
+    assert (plan.pull_requests, plan.issues) == ([], [])
+    assert result.stdout.strip() == "Nothing to open: 2 already handled."
 
 
 def test_prepare_in_a_subdirectory_records_paths_from_the_top_level(
