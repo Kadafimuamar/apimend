@@ -1408,10 +1408,25 @@ def registry_check(
 
 
 @registry_app.command("list")
-def registry_list() -> None:
+def registry_list(
+    provider: Annotated[
+        str | None, typer.Argument(help="Filter by exact provider id (case-sensitive).")
+    ] = None,
+) -> None:
     """List the manifests bundled with apimend: usable as `--manifest <id>`."""
     with _user_errors():
-        for manifest_id, path in sorted(registry_ids().items()):
+        manifests = registry_ids()
+        if provider is not None:
+            matches = {
+                key: path for key, path in manifests.items() if key.partition("/")[0] == provider
+            }
+            if not matches:
+                providers = sorted({key.partition("/")[0] for key in manifests})
+                raise ConfigError(
+                    f"unknown provider {provider!r}. Available providers: {', '.join(providers)}"
+                )
+            manifests = matches
+        for manifest_id, path in sorted(manifests.items()):
             manifest = load_manifest(path)
             release = manifest.release
             counts = Counter(change.fixability for change in manifest.changes)
